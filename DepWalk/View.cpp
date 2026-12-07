@@ -66,6 +66,12 @@ bool CView::ParseModules(PCWSTR path) {
 		image = -1;
 	}
 	auto [hItem, m] = ParsePE(fullpath, TVI_ROOT, image);
+	// delay-loaded modules, level by level (walking one can queue more)
+	for (size_t i = 0; i < m_PendingDelayImports.size(); i++) {
+		auto pending = std::move(m_PendingDelayImports[i]);
+		AddImports(pending.Parent, pending.Importer, pending.ModuleName, std::move(pending.Imports), true);
+	}
+	m_PendingDelayImports.clear();
 	m_RootImage = m->Icon;
 	auto tmi = std::make_unique<ModuleTreeInfo>();
 	tmi->Module = m;
@@ -114,8 +120,28 @@ void CView::CreateImageLists() {
 		return images;
 	};
 
-	// the order of the module icons is the one ParsePE's icon indices assume
+	// a copy of each image so far with a badge in its bottom-right corner
+	auto addBadged = [size](CImageList& images, UINT badgeId) {
+		int badgeSize = (std::max)(size * 5 / 8, 8);
+		CImageList badge;
+		badge.Create(badgeSize, badgeSize, ILC_COLOR32 | ILC_MASK, 1, 0);
+		auto hBadge = AtlLoadIconImage(badgeId, LR_DEFAULTCOLOR, badgeSize, badgeSize);
+		badge.AddIcon(hBadge);
+		::DestroyIcon(hBadge);
+		for (int i = 0, count = images.GetImageCount(); i < count; i++) {
+			CImageList merged(::ImageList_Merge(images, i, badge, 0, size - badgeSize, size - badgeSize));
+			auto hIcon = merged.GetIcon(0);
+			images.AddIcon(hIcon);
+			::DestroyIcon(hIcon);
+			merged.Destroy();
+		}
+		badge.Destroy();
+	};
+
+	// the order of the module icons is ModuleIcon's, which ParsePE's icon indices assume
 	auto modules = create({ IDI_DLL, IDI_INTERFACE, IDI_MOD_ERROR, IDI_SYSFILE });
+	addBadged(modules, IDI_MOD_ERROR);	// imports that the module doesn't export
+	ATLASSERT(modules.GetImageCount() == 2 * FixedModuleIcons);
 	if (m_RootImage >= modules.GetImageCount()) {
 		// a placeholder if the icon can't be had again, so the root's index stays valid
 		if (!AddFileIcon(modules, size)) {
@@ -124,8 +150,10 @@ void CView::CreateImageLists() {
 			::DestroyIcon(hIcon);
 		}
 	}
-	auto exports = create({ IDI_FUNC_EXPORT, IDI_FUNC });
+	auto exports = create({ IDI_FUNC_EXPORT, IDI_FUNC });	// forwarded, exported
+	addBadged(exports, IDI_CHECK);	// imported by the selected node's importer
 	auto imports = create({ IDI_FUNC_IMPORT });
+	addBadged(imports, IDI_MOD_ERROR);	// not exported by the module
 
 	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list): the old ones go once replaced
 	m_Tree.SetImageList(modules);
@@ -210,10 +238,7 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		}
 	}
 	else if (h == m_ExportsList) {
-		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
-		auto mi = mod->Module;
-		ATLASSERT(mi);
-		auto& exp = mi->Exports[row];
+		auto& exp = ExportsOf(*SelectedNode())[row];
 		switch (tag) {
 			case ColumnType::Name: return exp.FuncName.c_str();
 			case ColumnType::ForwardedName: return exp.ForwarderName.c_str();
@@ -253,25 +278,68 @@ int CView::GetRowImage(HWND h, int row, int col) const {
 		return mi->Icon;
 	}
 	else if (h == m_ExportsList) {
-		return m_TreeItems.at(m_Tree.GetSelectedItem())->Module->Exports[row].ForwarderName.empty() ? 1 : 0;
+		auto& exp = ExportsOf(*SelectedNode())[row];
+		int image = exp.ForwarderName.empty() ? 1 : 0;
+		if (m_UsedOrdinals.contains(exp.Ordinal) || (!exp.FuncName.empty() && m_UsedNames.contains(exp.FuncName)))
+			image += 2;
+		return image;
 	}
-
-	return 0;
+	else {
+		auto node = SelectedNode();
+		auto resolved = IsImportResolved(*node, node->Imports[row]);
+		return resolved && !*resolved ? 1 : 0;
+	}
 }
 
 void CView::OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew) {
 	ATLASSERT(m_Tree.GetSelectedItem() == hNew);
 	if (auto it = m_TreeItems.find(hNew); it != m_TreeItems.end()) {
 		m_ImportsList.SetItemCount((int)it->second->Imports.size());
-		auto mi = it->second->Module;
-		m_ExportsList.SetItemCount(mi ? (int)mi->Exports.size() : 0);
+		UpdateUsedExports();
+		m_ExportsList.SetItemCount((int)ExportsOf(*it->second).size());
 		Sort(m_ExportsList);
 		Sort(m_ImportsList);
 	}
 	else {
 		m_ImportsList.SetItemCount(0);
 		m_ExportsList.SetItemCount(0);
+		UpdateUsedExports();
 	}
+}
+
+ModuleTreeInfo const* CView::SelectedNode() const {
+	auto it = m_TreeItems.find(m_Tree.GetSelectedItem());
+	return it == m_TreeItems.end() ? nullptr : it->second.get();
+}
+
+std::vector<libpe::PEExportFunction>& CView::ExportsOf(ModuleTreeInfo const& node) {
+	// an API set exports nothing itself: its host's exports are the ones its importers get
+	static std::vector<libpe::PEExportFunction> none;
+	if (node.Target)
+		return node.Target->Exports;
+	return node.Module ? node.Module->Exports : none;
+}
+
+void CView::UpdateUsedExports() {
+	m_UsedNames.clear();
+	m_UsedOrdinals.clear();
+	auto node = SelectedNode();
+	if (!node)
+		return;
+	for (auto& func : node->Imports) {
+		if (auto ordinal = ImportOrdinal(func, node->ImporterIs64))
+			m_UsedOrdinals.insert(*ordinal);
+		else
+			m_UsedNames.insert(func.FuncName);
+	}
+}
+
+std::optional<bool> CView::IsImportResolved(ModuleTreeInfo const& node, libpe::PEImportFunction const& func) const {
+	if (!node.Target)
+		return std::nullopt;
+	if (auto ordinal = ImportOrdinal(func, node.ImporterIs64))
+		return node.Target->ExportOrdinals.contains(*ordinal);
+	return node.Target->ExportNames.contains(func.FuncName);
 }
 
 bool CView::OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt) {
@@ -434,7 +502,7 @@ void CView::DoSort(SortInfo const* si) {
 			}
 			return false;
 		};
-		std::ranges::sort(mod->Module->Exports, compare);
+		std::ranges::sort(ExportsOf(*mod), compare);
 	}
 }
 
@@ -496,17 +564,27 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 		// the loader won't map an image of another architecture, so it brings in no imports
 		if (!mismatch) {
 			if (auto imports = m->PE->GetImport()) {
-				auto is64 = m->PE->GetFileInfo()->IsPE64;
-				for (auto& lib : *imports) {
-					std::wstring libname = (PCWSTR)CString(lib.ModuleName.c_str());
-					auto [hSubItem, m2] = ParsePE(libname.c_str(), hItem);
-					auto nodeImports = std::make_unique<ModuleTreeInfo>();
-					nodeImports->Imports = lib.ImportFunc;
-					nodeImports->Module = m2;
-					nodeImports->ImporterIs64 = is64;
-					if (m2->IsApiSet)
-						nodeImports->ApiSetHost = ApiSetHostText(libname.c_str(), m->Name.c_str());
-					m_TreeItems.insert({ hSubItem, std::move(nodeImports) });
+				for (auto& lib : *imports)
+					AddImports(hItem, m, lib.ModuleName, lib.ImportFunc, false);
+			}
+			if (auto delayImports = m->PE->GetDelayImport()) {
+				bool is64 = m->PE->GetFileInfo()->IsPE64;
+				for (auto& lib : *delayImports) {
+					// libpe keeps each import's name table entry in ImportAddressTable
+					std::vector<libpe::PEImportFunction> funcs;
+					funcs.reserve(lib.DelayImpFunc.size());
+					for (auto& f : lib.DelayImpFunc) {
+						libpe::PEImportFunction func{};
+						if (is64)
+							func.unThunk.Thunk64 = f.unThunk.st64.ImportAddressTable;
+						else
+							func.unThunk.Thunk32 = f.unThunk.st32.ImportAddressTable;
+						func.ImpByName = f.ImpByName;
+						func.FuncName = f.FuncName;
+						funcs.push_back(std::move(func));
+					}
+					// walked once the static tree is done, so a module loaded at startup is expanded where it loads then
+					m_PendingDelayImports.push_back({ hItem, m, lib.ModuleName, std::move(funcs) });
 				}
 			}
 		}
@@ -514,8 +592,72 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 	return { hItem, m };
 }
 
+void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
+	std::vector<libpe::PEImportFunction> imports, bool delayLoad) {
+	std::wstring name = (PCWSTR)CString(moduleName.c_str());
+	auto [hItem, module] = ParsePE(name.c_str(), hParent);
+
+	auto node = std::make_unique<ModuleTreeInfo>();
+	node->Imports = std::move(imports);
+	node->Module = module;
+	node->ImporterIs64 = importer->PE->GetFileInfo()->IsPE64;
+	node->DelayLoad = delayLoad;
+	if (module->IsApiSet) {
+		node->ApiSetHost = ApiSetHostText(name.c_str(), importer->Name.c_str());
+		node->Target = ApiSetHostModule(name.c_str(), importer->Name.c_str());
+	}
+	else if (module->PE->IsLoaded() && !module->MachineMismatch) {
+		// a missing module or one of another architecture already shows as an error
+		node->Target = module;
+	}
+
+	if (node->Target) {
+		for (auto& func : node->Imports)
+			if (IsImportResolved(*node, func) == false)
+				node->MissingImports++;
+		if (node->MissingImports && module->Icon < FixedModuleIcons)
+			m_Tree.SetItemImage(hItem, module->Icon + FixedModuleIcons, module->Icon + FixedModuleIcons);
+	}
+	// the loader maps a delay-loaded module on its first call, not at startup
+	if (delayLoad)
+		m_Tree.SetItemState(hItem, TVIS_CUT, TVIS_CUT);
+
+	m_TreeItems.insert({ hItem, std::move(node) });
+}
+
+ModuleInfo* CView::ApiSetHostModule(PCWSTR apiSet, PCWSTR importer) {
+	auto host = IsApiSetSchemaSupported() ? ResolveApiSetHost(apiSet, importer) : std::nullopt;
+	if (!host || host->empty())
+		return nullptr;
+	auto resolved = m_Resolver->Resolve(*host);
+	if (!resolved || resolved->MachineMismatch)
+		return nullptr;
+
+	// the host is usually in the tree already (its exports are built before its own imports are walked)
+	if (auto it = m_ModulesMap.find(resolved->Path); it != m_ModulesMap.end())
+		return it->second->PE->IsLoaded() ? it->second : nullptr;
+
+	auto& hidden = m_HostModules[resolved->Path];
+	if (!hidden) {
+		hidden = std::make_unique<ModuleInfo>();
+		hidden->FullPath = resolved->Path;
+		hidden->Name = *host;
+		if (hidden->PE.Open(resolved->Path))
+			if (auto exports = hidden->PE->GetExport())
+				BuildExports(hidden.get(), exports);
+	}
+	return hidden->PE->IsLoaded() ? hidden.get() : nullptr;
+}
+
 void CView::BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const {
 	mi->Exports = exports->Funcs;
+	// libpe gives the index into the address table; an ordinal (as imports use it) adds the directory's base
+	for (auto& exp : mi->Exports) {
+		exp.Ordinal += exports->ExportDesc.Base;
+		mi->ExportOrdinals.insert(exp.Ordinal);
+		if (!exp.FuncName.empty())
+			mi->ExportNames.insert(exp.FuncName);
+	}
 }
 
 LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {

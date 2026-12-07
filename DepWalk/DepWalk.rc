@@ -137,6 +137,8 @@ IDI_MOD_ERROR           ICON                    "res\\Error.ico"
 
 IDI_SYSFILE             ICON                    "res\\sysfile.ico"
 
+IDI_CHECK               ICON                    "res\\check.ico"
+
 
 /////////////////////////////////////////////////////////////////////////////
 //

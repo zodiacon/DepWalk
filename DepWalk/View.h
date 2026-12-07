@@ -8,12 +8,15 @@
 #include <DpiHelper.h>
 #include <PEFile.h>
 #include "ModuleResolver.h"
+#include <unordered_set>
 
 struct ModuleInfo {
 	PEFile PE;
 	std::wstring FullPath;
 	std::wstring Name;
-	std::vector<libpe::PEExportFunction> Exports;
+	std::vector<libpe::PEExportFunction> Exports;	// ordinals include the export directory's base
+	std::unordered_set<std::string> ExportNames;
+	std::unordered_set<DWORD> ExportOrdinals;
 	int Icon{ 0 };
 	bool IsApiSet{ false };
 	bool MachineMismatch{ false };	// resolved to an image of another architecture
@@ -40,6 +43,10 @@ struct ModuleTreeInfo {
 	ModuleInfo* Module{ nullptr };
 	std::wstring ApiSetHost;	// host resolved for this node's importer, if Module is an API set
 	bool ImporterIs64{ false };	// thunk format of the importing module (PE32+ uses 64-bit thunks)
+	bool DelayLoad{ false };
+	// the module whose exports the imports bind to: Module, or an API set's host (nullptr: not known)
+	ModuleInfo* Target{ nullptr };
+	int MissingImports{ 0 };	// imports Target doesn't export
 };
 
 class CView : 
@@ -67,6 +74,9 @@ public:
 	static PCWSTR MachineTypeToString(WORD arch);
 	static CString SubsystemToString(uint32_t type);
 	static std::optional<WORD> ImportOrdinal(libpe::PEImportFunction const& func, bool is64);
+	// the image indices of the module icons; each has a copy with the "imports missing" badge FixedModuleIcons later,
+	// and the opened file's icon comes after those
+	enum ModuleIcon { IconModule, IconApiSet, IconMissing, IconSysFile, FixedModuleIcons = 4 };
 
 protected:
 	BEGIN_MSG_MAP(CView)
@@ -97,6 +107,14 @@ private:
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
 	void ApplyFont();
 	void CreateImageLists();
+	void AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
+		std::vector<libpe::PEImportFunction> imports, bool delayLoad);
+	ModuleInfo* ApiSetHostModule(PCWSTR apiSet, PCWSTR importer);
+	// whether the node's target exports func (nullopt: not known, as the target isn't)
+	std::optional<bool> IsImportResolved(ModuleTreeInfo const& node, libpe::PEImportFunction const& func) const;
+	ModuleTreeInfo const* SelectedNode() const;
+	static std::vector<libpe::PEExportFunction>& ExportsOf(ModuleTreeInfo const& node);
+	void UpdateUsedExports();
 	bool AddFileIcon(CImageList& images, int size) const;
 
 	LRESULT OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
@@ -128,4 +146,16 @@ private:
 	std::map<std::wstring, ModuleInfo*, Compare> m_ModulesMap;
 	std::vector<std::unique_ptr<ModuleInfo>> m_Modules;
 	std::unordered_map<HTREEITEM, std::unique_ptr<ModuleTreeInfo>> m_TreeItems;
+	// API set hosts that aren't in the tree, opened only for their exports
+	std::map<std::wstring, std::unique_ptr<ModuleInfo>, Compare> m_HostModules;
+	struct PendingDelayImport {
+		HTREEITEM Parent;
+		ModuleInfo* Importer;
+		std::string ModuleName;
+		std::vector<libpe::PEImportFunction> Imports;
+	};
+	std::vector<PendingDelayImport> m_PendingDelayImports;
+	// what the selected node imports, to mark those exports
+	std::unordered_set<std::string> m_UsedNames;
+	std::unordered_set<DWORD> m_UsedOrdinals;
 };
