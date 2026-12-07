@@ -6,14 +6,16 @@
 #include <TreeViewHelper.h>
 #include <CustomSplitterWindow.h>
 #include <PEFile.h>
+#include "ModuleResolver.h"
 
 struct ModuleInfo {
 	PEFile PE;
 	std::wstring FullPath;
 	std::wstring Name;
 	std::vector<libpe::PEExportFunction> Exports;
-	int Icon;
-	bool IsApiSet;
+	int Icon{ 0 };
+	bool IsApiSet{ false };
+	bool MachineMismatch{ false };	// resolved to an image of another architecture
 	std::wstring ApiSetHost;
 	mutable ULONG64 FileTime{ 0 };
 	CString const& GetFileTime() const;
@@ -105,6 +107,7 @@ private:
 	CCustomSplitterWindow m_VSplitter;
 	inline static CFont s_Font;
 	int m_RootImage{ -1 };
+	std::unique_ptr<ModuleResolver> m_Resolver;
 
 	struct Compare {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {

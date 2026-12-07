@@ -33,16 +33,31 @@ LRESULT CView::OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, B
 }
 
 bool CView::ParseModules(PCWSTR path) {
-	auto mi = std::make_unique<ModuleInfo>();
-	auto& pe = mi->PE;
-	if (!pe.Open(path))
+	WCHAR fullpath[MAX_PATH];
+	if (!::GetFullPathName(path, _countof(fullpath), fullpath, nullptr))
 		return false;
+
+	WORD machine;
+	bool kernelMode = false;
+	{
+		PEFile pe;
+		if (!pe.Open(fullpath))
+			return false;
+		auto nt = pe->GetNTHeader();
+		machine = nt->NTHdr32.FileHeader.Machine;	// same offset in both header formats
+		auto subsystem = pe->GetFileInfo()->IsPE64 ? nt->NTHdr64.OptionalHeader.Subsystem : nt->NTHdr32.OptionalHeader.Subsystem;
+		if (subsystem == IMAGE_SUBSYSTEM_NATIVE) {
+			// native user-mode images (smss.exe, autochk.exe) import ntdll; drivers and the kernel can't
+			auto imports = pe->GetImport();
+			kernelMode = imports && !imports->empty() && std::ranges::none_of(*imports,
+				[](auto& lib) { return _stricmp(lib.ModuleName.c_str(), "ntdll.dll") == 0; });
+		}
+	}
+	m_Resolver = std::make_unique<ModuleResolver>(fullpath, machine, kernelMode);
 
 	m_Modules.reserve(64);
 	m_Tree.DeleteAllItems();
 	m_Tree.SetRedraw(FALSE);
-	WCHAR fullpath[MAX_PATH];
-	wcscpy_s(fullpath, path);
 	WORD icon = 0;
 	auto hIcon = ::ExtractAssociatedIcon(_Module.GetModuleInstance(), fullpath, &icon);
 	int image = -1;
@@ -50,7 +65,7 @@ bool CView::ParseModules(PCWSTR path) {
 		image = m_Tree.GetImageList(TVSIL_NORMAL).AddIcon(hIcon);
 		::DestroyIcon(hIcon);
 	}
-	auto [hItem, m] = ParsePE(path, TVI_ROOT, image);
+	auto [hItem, m] = ParsePE(fullpath, TVI_ROOT, image);
 	m_RootImage = m->Icon;
 	auto tmi = std::make_unique<ModuleTreeInfo>();
 	tmi->Module = m;
@@ -363,115 +378,76 @@ void CView::DoSort(SortInfo const* si) {
 
 std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent, int icon) {
 	auto apiSet = _wcsnicmp(name, L"api-ms-", 7) == 0 || _wcsnicmp(name, L"ext-ms-", 7) == 0;
-	auto fullpath = apiSet ? false : wcschr(name, L'\\') != nullptr;
-	auto mi = std::make_unique<ModuleInfo>();
-	auto m = mi.get();
-	bool newModule = false;
+	auto fullpath = !apiSet && wcschr(name, L'\\') != nullptr;
 
-	if (fullpath) {
-		if (auto it = m_ModulesMap.find(name); it != m_ModulesMap.end())
-			m = it->second;
+	std::wstring path;
+	bool mismatch = false;
+	if (fullpath)
+		path = name;
+	else if (!apiSet) {
+		if (auto result = m_Resolver->Resolve(name)) {
+			path = std::move(result->Path);
+			mismatch = result->MachineMismatch;
+		}
+	}
+
+	// one ModuleInfo per file; modules that aren't files (API sets, missing modules) go by name
+	auto key = path.empty() ? std::wstring(name) : path;
+	auto it = m_ModulesMap.find(key);
+	auto newModule = it == m_ModulesMap.end();
+	ModuleInfo* m;
+	if (newModule) {
+		auto mi = std::make_unique<ModuleInfo>();
+		m = mi.get();
+		m->Name = fullpath ? wcsrchr(name, L'\\') + 1 : name;
+		m->FullPath = path;
+		m->IsApiSet = apiSet;
+		m->MachineMismatch = mismatch;
+		if (apiSet)
+			m->ApiSetHost = ApiSetHostText(name);
+		if (icon < 0) {
+			auto ext = wcsrchr(name, L'.');
+			if (apiSet)
+				// not in the schema, so the loader can't resolve it
+				icon = IsApiSetSchemaSupported() && !ResolveApiSetHost(name) ? 2 : 1;
+			else if (path.empty() || mismatch)
+				icon = 2;
+			else
+				icon = ext && _wcsicmp(ext, L".sys") == 0 ? 3 : 0;
+		}
+		m->Icon = icon;
+		m_ModulesMap.insert({ std::move(key), m });
+		m_Modules.push_back(std::move(mi));
 	}
 	else {
-		m->Name = name;
+		m = it->second;
 	}
 
-	auto hLib = apiSet || fullpath ? nullptr : ::LoadLibraryEx(name, nullptr, DONT_RESOLVE_DLL_REFERENCES);
-	auto ext = wcsrchr(name, L'.');
-	auto isSys = ext && _wcsicmp(ext, L".sys") == 0;
-	if (!apiSet && !fullpath && hLib == nullptr && isSys) {
-		//
-		// try in drivers directory for sys files
-		//
-		static std::wstring driversDir;
-		if (driversDir.empty()) {
-			WCHAR path[MAX_PATH];
-			::GetSystemDirectory(path, _countof(path));
-			wcscat_s(path, L"\\Drivers\\");
-			driversDir = path;
-		}
-		hLib = ::LoadLibraryEx((driversDir + name).c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
-		if (hLib)
-			m->FullPath = driversDir + name;
-	}
+	auto hItem = m_Tree.InsertItem(m->Name.c_str(), m->Icon, m->Icon, hParent, TVI_LAST);
+	ATLASSERT(hItem);
 
-	if (icon < 0) {
-		//
-		// icon setting
-		//
-		icon = apiSet ? 1 : 0;
-		if (icon == 0 && isSys)
-			icon = 3;
-	}
-	m->IsApiSet = apiSet;
-	if (apiSet || fullpath) {
-		if (auto it = m_ModulesMap.find(name); it != m_ModulesMap.end())
-			m = it->second;
-		else {
-			newModule = true;
-			m_ModulesMap.insert({ name, m });
-		}
-	}
-	HTREEITEM hItem{ nullptr };
-	if (hLib || fullpath) {
-		WCHAR path[MAX_PATH];
-		DWORD chars = 1;
-		if (!fullpath) {
-			chars = ::GetModuleFileName(hLib, path, _countof(path));
-			if (hLib)
-				::FreeLibrary(hLib);
-			if (chars)
-				name = path;
-		}
-		if (auto it = m_ModulesMap.find(name); it != m_ModulesMap.end()) {
-			m = it->second;
-		}
-		else {
-			m_ModulesMap.insert({ name, m });
-			newModule = true;
-		}
+	// a module's dependencies are expanded under its first node only
+	if (newModule && !path.empty() && m->PE.Open(path)) {
+		if (auto exports = m->PE->GetExport())
+			BuildExports(m, exports);
 
-		m->FullPath = name;
-		if (m->Name.empty())
-			m->Name = wcsrchr(name, L'\\') + 1;
-		hItem = m_Tree.InsertItem(m->Name.c_str(), icon, icon, hParent, TVI_LAST);
-		if ((chars && !m->PE->IsLoaded() && m->PE.Open(name))) {
-			auto imports = m->PE->GetImport();
-			if (imports) {
+		// the loader won't map an image of another architecture, so it brings in no imports
+		if (!mismatch) {
+			if (auto imports = m->PE->GetImport()) {
+				auto is64 = m->PE->GetFileInfo()->IsPE64;
 				for (auto& lib : *imports) {
 					std::wstring libname = (PCWSTR)CString(lib.ModuleName.c_str());
 					auto [hSubItem, m2] = ParsePE(libname.c_str(), hItem);
 					auto nodeImports = std::make_unique<ModuleTreeInfo>();
 					nodeImports->Imports = lib.ImportFunc;
 					nodeImports->Module = m2;
-				nodeImports->ImporterIs64 = m->PE->GetFileInfo()->IsPE64;
+					nodeImports->ImporterIs64 = is64;
 					if (m2->IsApiSet)
 						nodeImports->ApiSetHost = ApiSetHostText(libname.c_str(), m->Name.c_str());
 					m_TreeItems.insert({ hSubItem, std::move(nodeImports) });
 				}
 			}
 		}
-	}
-	else {
-		if (apiSet) {
-			m->ApiSetHost = ApiSetHostText(name);
-			// not in the schema, so the loader can't resolve it
-			if (IsApiSetSchemaSupported() && !ResolveApiSetHost(name))
-				icon = 2;
-		}
-		if (!apiSet && m->FullPath.empty())
-			icon = 2;
-		hItem = m_Tree.InsertItem(m->Name.c_str(), icon, icon, hParent, TVI_LAST);
-	}
-	ATLASSERT(hItem);
-	m->Icon = icon;
-	if (m->PE->IsLoaded() && m->Exports.empty()) {
-		auto exports = m->PE->GetExport();
-		if (exports)
-			BuildExports(m, exports);
-	}
-	if (newModule) {
-		m_Modules.push_back(std::move(mi));
 	}
 	return { hItem, m };
 }

@@ -322,6 +322,7 @@
     <ClCompile Include="AppSettings.cpp" />
     <ClCompile Include="DepWalk.cpp" />
     <ClCompile Include="MainFrm.cpp" />
+    <ClCompile Include="ModuleResolver.cpp" />
     <ClCompile Include="RecentFilesManager.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
@@ -339,6 +340,7 @@
     <ClInclude Include="AppSettings.h" />
     <ClInclude Include="Interfaces.h" />
     <ClInclude Include="MainFrm.h" />
+    <ClInclude Include="ModuleResolver.h" />
     <ClInclude Include="RecentFilesManager.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="pch.h" />
