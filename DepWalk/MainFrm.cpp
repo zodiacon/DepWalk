@@ -9,6 +9,12 @@
 
 const int WINDOW_MENU_POSITION = 6;
 
+static ToolBarButtonInfo const s_ToolBarButtons[] = {
+	{ ID_FILE_OPEN, IDI_OPEN },
+	{ 0 },
+	{ ID_EDIT_COPY, IDI_COPY },
+};
+
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
 	if (CFrameWindowImpl<CMainFrame>::PreTranslateMessage(pMsg))
 		return TRUE;
@@ -22,24 +28,23 @@ BOOL CMainFrame::OnIdle() {
 }
 
 LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
-	ToolBarButtonInfo const buttons[] = {
-		{ ID_FILE_OPEN, IDI_OPEN },
-		{ 0 },
-		{ ID_EDIT_COPY, IDI_COPY },
-	};
-	CreateSimpleReBar(ATL_SIMPLE_REBAR_NOBORDER_STYLE);
-	auto tb = ToolbarHelper::CreateAndInitToolBar(m_hWnd, buttons, _countof(buttons));
+	// the font the views use, for the DPI of the monitor the window is on
+	CView::SetAppFont(AppSettings::Get().Font(), DpiHelper::GetDpi(m_hWnd));
 
-	AddSimpleReBarBand(tb);
-	UIAddToolBar(tb);
+	CreateSimpleReBar(ATL_SIMPLE_REBAR_NOBORDER_STYLE);
+	m_ToolBar = ToolbarHelper::CreateAndInitToolBar(m_hWnd, s_ToolBarButtons, _countof(s_ToolBarButtons));
+
+	AddSimpleReBarBand(m_ToolBar);
+	UIAddToolBar(m_ToolBar);
 
 	CreateSimpleStatusBar();
 
 	m_view.m_bTabCloseButton = FALSE;
 	m_hWndClient = m_view.Create(m_hWnd, rcDefault, nullptr,
 		WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+	int iconSize = DpiHelper::SmallIconSize(m_hWnd);
 	CImageList images;
-	images.Create(16, 16, ILC_COLOR32 | ILC_MASK, 4, 4);
+	images.Create(iconSize, iconSize, ILC_COLOR32 | ILC_MASK, 4, 4);
 	m_view.SetImageList(images);
 
 	UISetCheck(ID_VIEW_TOOLBAR, 1);
@@ -89,7 +94,72 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_WINDOW_CLOSE_ALL, IDI_WIN_CLOSEALL },
 	};
 
-	WTLHelper::InitMenu(hMenu, commands, _countof(commands));
+	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
+	WTLHelper::InitMenu(hMenu, commands, _countof(commands), DpiHelper::SmallIconSize(m_hWnd));
+}
+
+LRESULT CMainFrame::OnDpiChanged(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, BOOL& /*bHandled*/) {
+	auto rc = reinterpret_cast<RECT const*>(lParam);
+	SetWindowPos(nullptr, rc, SWP_NOZORDER | SWP_NOACTIVATE);
+	// the child windows get WM_DPICHANGED_AFTERPARENT once this returns, and the controls rescale their own fonts then:
+	// the app's font and images go in after that
+	PostMessage(WM_UPDATE_DPI);
+	return 0;
+}
+
+LRESULT CMainFrame::OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	auto dpi = DpiHelper::GetDpi(m_hWnd);
+
+	ToolbarHelper::UpdateToolBarImages(m_ToolBar, s_ToolBarButtons, _countof(s_ToolBarButtons));
+	UpdateToolBarBand();
+
+	InitMenu(GetMenu());
+	DrawMenuBar();
+
+	CView::SetAppFont(AppSettings::Get().Font(), dpi);
+	SendMessageToDescendants(WM_UPDATE_DPI);
+	// after the views: the tabs' icons come from their image lists
+	UpdateTabImages();
+
+	UpdateLayout();
+	return 0;
+}
+
+void CMainFrame::UpdateToolBarBand() {
+	// the band keeps the size the tool bar had when it was added
+	CReBarCtrl rebar(m_hWndToolBar);
+	int index = rebar.IdToIndex(ATL_IDW_BAND_FIRST);
+	int count = m_ToolBar.GetButtonCount();
+	if (index < 0 || count == 0)
+		return;
+
+	CRect rcLast, rcFirst;
+	m_ToolBar.GetItemRect(count - 1, &rcLast);
+	m_ToolBar.GetItemRect(0, &rcFirst);
+	REBARBANDINFO band{ sizeof(band), RBBIM_CHILDSIZE | RBBIM_SIZE | RBBIM_IDEALSIZE };
+	rebar.GetBandInfo(index, &band);
+	band.cyMinChild = rcLast.Height();
+	band.cxMinChild = rcFirst.right;
+	band.cx = band.cxIdeal = rcLast.right;
+	rebar.SetBandInfo(index, &band);
+}
+
+void CMainFrame::UpdateTabImages() {
+	int size = DpiHelper::SmallIconSize(m_hWnd);
+	CImageList images;
+	images.Create(size, size, ILC_COLOR32 | ILC_MASK, m_view.GetPageCount() + 1, 4);
+	CImageList old = m_view.SetImageList(images);
+	for (int i = 0; i < m_view.GetPageCount(); i++) {
+		auto view = (CView*)m_view.GetPageData(i);
+		int image = -1;
+		if (auto hIcon = view ? view->GetMainIcon() : nullptr) {
+			image = images.AddIcon(hIcon);
+			::DestroyIcon(hIcon);
+		}
+		m_view.SetPageImage(i, image);
+	}
+	if (old)
+		old.Destroy();
 }
 
 void CMainFrame::SetAlwaysOnTop(bool alwaysOnTop) {
@@ -211,7 +281,7 @@ LRESULT CMainFrame::OnViewToolBar(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWn
 	static bool bVisible = TRUE;	// initially visible
 	bVisible = !bVisible;
 	CReBarCtrl rebar = m_hWndToolBar;
-	int nBandIndex = rebar.IdToIndex(ATL_IDW_BAND_FIRST + 1);	// toolbar is 2nd added band
+	int nBandIndex = rebar.IdToIndex(ATL_IDW_BAND_FIRST);	// the tool bar is the only band
 	rebar.ShowBand(nBandIndex, bVisible);
 	UISetCheck(ID_VIEW_TOOLBAR, bVisible);
 	UpdateLayout();
@@ -288,14 +358,22 @@ LRESULT CMainFrame::OnAlwaysOnTop(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWn
 }
 
 LRESULT CMainFrame::OnOptionsFont(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	// the setting is at 96 DPI; the dialog turns heights into point sizes with the screen's LOGPIXELSY, the system DPI
+	auto dpi = ::GetDpiForSystem();
 	auto lf = AppSettings::Get().Font();
 	if (lf.lfFaceName[0] == 0)
-		::SystemParametersInfo(SPI_GETICONTITLELOGFONT, sizeof(lf), &lf, 0);
+		::SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(lf), &lf, 0, dpi);
+	else {
+		lf.lfHeight = DpiHelper::Scale(lf.lfHeight, dpi);
+		lf.lfWidth = DpiHelper::Scale(lf.lfWidth, dpi);
+	}
 
 	CFontDialog dlg(&lf, CF_SCREENFONTS | CF_EFFECTS, nullptr, m_hWnd);
 	if (WTLHelper::InvokeFontDialog(dlg)) {
 		LOGFONT newFont;
 		dlg.GetCurrentFont(&newFont);
+		newFont.lfHeight = DpiHelper::Scale(newFont.lfHeight, USER_DEFAULT_SCREEN_DPI, dpi);
+		newFont.lfWidth = DpiHelper::Scale(newFont.lfWidth, USER_DEFAULT_SCREEN_DPI, dpi);
 		ApplyFont(newFont);
 	}
 	return 0;
@@ -308,6 +386,6 @@ LRESULT CMainFrame::OnResetFont(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndC
 
 void CMainFrame::ApplyFont(LOGFONT const& lf) {
 	AppSettings::Get().Font(lf);
-	CView::SetAppFont(lf);
+	CView::SetAppFont(lf, DpiHelper::GetDpi(m_hWnd));
 	SendMessageToDescendants(WM_UPDATE_FONT);
 }

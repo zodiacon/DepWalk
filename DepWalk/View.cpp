@@ -58,12 +58,12 @@ bool CView::ParseModules(PCWSTR path) {
 	m_Modules.reserve(64);
 	m_Tree.DeleteAllItems();
 	m_Tree.SetRedraw(FALSE);
-	WORD icon = 0;
-	auto hIcon = ::ExtractAssociatedIcon(_Module.GetModuleInstance(), fullpath, &icon);
-	int image = -1;
-	if (hIcon) {
-		image = m_Tree.GetImageList(TVSIL_NORMAL).AddIcon(hIcon);
-		::DestroyIcon(hIcon);
+	// the file's icon goes right after the fixed ones, so it keeps its index when CreateImageLists makes the list again
+	m_RootPath = fullpath;
+	int image = m_ModuleImages.GetImageCount();
+	if (!AddFileIcon(m_ModuleImages, DpiHelper::SmallIconSize(m_hWnd))) {
+		m_RootPath.clear();
+		image = -1;
 	}
 	auto [hItem, m] = ParsePE(fullpath, TVI_ROOT, image);
 	m_RootImage = m->Icon;
@@ -82,7 +82,61 @@ bool CView::ParseModules(PCWSTR path) {
 
 HICON CView::GetMainIcon() const {
 	// caller owns the returned icon
-	return m_RootImage < 0 ? nullptr : m_Tree.GetImageList().GetIcon(m_RootImage);
+	return m_RootImage < 0 ? nullptr : m_ModuleImages.GetIcon(m_RootImage);
+}
+
+bool CView::AddFileIcon(CImageList& images, int size) const {
+	// the file's own icon in the size asked for; a file without one (most DLLs) gets the icon of its type
+	HICON hIcon = nullptr;
+	if (::SHDefExtractIcon(m_RootPath.c_str(), 0, 0, &hIcon, nullptr, size) != S_OK) {
+		WCHAR path[MAX_PATH];
+		wcscpy_s(path, m_RootPath.c_str());
+		WORD index = 0;
+		hIcon = ::ExtractAssociatedIcon(_Module.GetModuleInstance(), path, &index);
+	}
+	if (!hIcon)
+		return false;
+	images.AddIcon(hIcon);
+	::DestroyIcon(hIcon);
+	return true;
+}
+
+void CView::CreateImageLists() {
+	int size = DpiHelper::SmallIconSize(m_hWnd);
+	auto create = [size](std::initializer_list<UINT> icons) {
+		CImageList images;
+		images.Create(size, size, ILC_COLOR32 | ILC_MASK, (int)icons.size() + 1, 4);
+		for (auto id : icons) {
+			auto hIcon = AtlLoadIconImage(id, LR_DEFAULTCOLOR, size, size);
+			images.AddIcon(hIcon);
+			::DestroyIcon(hIcon);
+		}
+		return images;
+	};
+
+	// the order of the module icons is the one ParsePE's icon indices assume
+	auto modules = create({ IDI_DLL, IDI_INTERFACE, IDI_MOD_ERROR, IDI_SYSFILE });
+	if (m_RootImage >= modules.GetImageCount()) {
+		// a placeholder if the icon can't be had again, so the root's index stays valid
+		if (!AddFileIcon(modules, size)) {
+			auto hIcon = modules.GetIcon(0);
+			modules.AddIcon(hIcon);
+			::DestroyIcon(hIcon);
+		}
+	}
+	auto exports = create({ IDI_FUNC_EXPORT, IDI_FUNC });
+	auto imports = create({ IDI_FUNC_IMPORT });
+
+	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list): the old ones go once replaced
+	m_Tree.SetImageList(modules);
+	m_ModuleList.SetImageList(modules, LVSIL_SMALL);
+	m_ExportsList.SetImageList(exports, LVSIL_SMALL);
+	m_ImportsList.SetImageList(imports, LVSIL_SMALL);
+	for (auto [current, made] : { std::pair{ &m_ModuleImages, &modules }, { &m_ExportImages, &exports }, { &m_ImportImages, &imports } }) {
+		if (*current)
+			current->Destroy();
+		current->Attach(made->Detach());
+	}
 }
 
 std::optional<WORD> CView::ImportOrdinal(libpe::PEImportFunction const& func, bool is64) {
@@ -253,13 +307,21 @@ bool CView::OnRightClickList(HWND list, int row, int col, POINT const& pt) const
 	return true;
 }
 
-void CView::SetAppFont(LOGFONT const& lf) {
+void CView::SetAppFont(LOGFONT const& lf, UINT dpi) {
 	auto font = lf;
-	// no font set (first run or "Reset Font"): use the system UI font tree and list views default to
-	if (font.lfFaceName[0] == 0)
-		::SystemParametersInfo(SPI_GETICONTITLELOGFONT, sizeof(font), &font, 0);
-	if(s_Font)
-		s_Font.DeleteObject();
+	if (font.lfFaceName[0] == 0) {
+		// no font set (first run or "Reset Font"): the system UI font tree and list views default to
+		::SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(font), &font, 0, dpi);
+	}
+	else {
+		font.lfHeight = DpiHelper::Scale(font.lfHeight, dpi);
+		font.lfWidth = DpiHelper::Scale(font.lfWidth, dpi);
+	}
+	// the views still have the current font until they take the new one (WM_UPDATE_FONT, WM_UPDATE_DPI)
+	if (s_OldFont)
+		s_OldFont.DeleteObject();
+	if (s_Font)
+		s_OldFont.Attach(s_Font.Detach());
 	s_Font.CreateFontIndirect(&font);
 }
 
@@ -475,38 +537,14 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	m_HSplitter.SetSplitterPosPct(50);
 
 	m_ImportsList.Create(m_HSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
-		LVS_OWNERDATA | LVS_REPORT);
+		LVS_OWNERDATA | LVS_REPORT | LVS_SHAREIMAGELISTS);
 	m_ImportsList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
 	m_ExportsList.Create(m_HSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
-		LVS_OWNERDATA | LVS_REPORT);
+		LVS_OWNERDATA | LVS_REPORT | LVS_SHAREIMAGELISTS);
 	m_ExportsList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
 	m_HSplitter.SetSplitterPanes(m_ImportsList, m_ExportsList);
 
-	{
-		UINT icons[] = { IDI_DLL, IDI_INTERFACE, IDI_MOD_ERROR, IDI_SYSFILE };
-		CImageList images;
-		images.Create(16, 16, ILC_COLOR32 | ILC_MASK, 4, 4);
-		for (auto icon : icons)
-			images.AddIcon(AtlLoadIconImage(icon, 0, 16, 16));
-		m_Tree.SetImageList(images);
-		m_ModuleList.SetImageList(images, LVSIL_SMALL);
-	}
-	{
-		UINT icons[] = { IDI_FUNC_EXPORT, IDI_FUNC };
-		CImageList images;
-		images.Create(16, 16, ILC_COLOR32 | ILC_MASK, 4, 4);
-		for (auto icon : icons)
-			images.AddIcon(AtlLoadIconImage(icon, 0, 16, 16));
-		m_ExportsList.SetImageList(images, LVSIL_SMALL);
-	}
-	{
-		UINT icons[] = { IDI_FUNC_IMPORT };
-		CImageList images;
-		images.Create(16, 16, ILC_COLOR32 | ILC_MASK, 4, 4);
-		for (auto icon : icons)
-			images.AddIcon(AtlLoadIconImage(icon, 0, 16, 16));
-		m_ImportsList.SetImageList(images, LVSIL_SMALL);
-	}
+	CreateImageLists();
 
 	auto cm = GetColumnManager(m_ModuleList);
 	cm->AddColumn(L"Module Name", LVCFMT_LEFT, 280, ColumnType::Name);
@@ -540,9 +578,18 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 }
 
 LRESULT CView::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
-	// tree views never destroy their image list, and the module list shares it (LVS_SHAREIMAGELISTS)
-	m_Tree.GetImageList(TVSIL_NORMAL).Destroy();
+	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list)
+	for (auto images : { &m_ModuleImages, &m_ExportImages, &m_ImportImages })
+		if (*images)
+			images->Destroy();
 	bHandled = FALSE;
+	return 0;
+}
+
+LRESULT CView::OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	// after the controls' own WM_DPICHANGED_AFTERPARENT (the frame posts the change), so nothing undoes these
+	CreateImageLists();
+	ApplyFont();
 	return 0;
 }
 

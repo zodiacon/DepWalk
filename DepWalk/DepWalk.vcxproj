@@ -350,6 +350,9 @@
     <ResourceCompile Include="DepWalk.rc" />
   </ItemGroup>
   <ItemGroup>
+    <Manifest Include="DepWalk.manifest" />
+  </ItemGroup>
+  <ItemGroup>
     <Image Include="res\copy.ico" />
     <Image Include="res\DepWalk.ico" />
     <Image Include="res\DLL.ico" />

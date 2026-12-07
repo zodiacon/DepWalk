@@ -43,7 +43,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPTSTR lp
 	ATLASSERT(SUCCEEDED(hRes));
 
 	WTLHelper::InitDarkMode(settings.DarkMode() ? DarkModeKind::Dark : DarkModeKind::Light);
-	CView::SetAppFont(settings.Font());
 
 	int nRet = Run(lpstrCmdLine, nCmdShow);
 

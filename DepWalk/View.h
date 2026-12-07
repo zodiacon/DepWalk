@@ -5,6 +5,7 @@
 #include <VirtualListView.h>
 #include <TreeViewHelper.h>
 #include <CustomSplitterWindow.h>
+#include <DpiHelper.h>
 #include <PEFile.h>
 #include "ModuleResolver.h"
 
@@ -58,7 +59,8 @@ public:
 	void DoSort(SortInfo const* si);
 	void CopySelected() const;
 
-	static void SetAppFont(LOGFONT const& lf);
+	// lf: the setting, at 96 DPI (no face name: the system's control font); makes the font for dpi
+	static void SetAppFont(LOGFONT const& lf, UINT dpi);
 
 	BOOL PreTranslateMessage(MSG* pMsg);
 	static CString UndecorateName(PCSTR name);
@@ -72,6 +74,7 @@ protected:
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
 		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 		MESSAGE_HANDLER(WM_UPDATE_FONT, OnUpdateFont)
+		MESSAGE_HANDLER(WM_UPDATE_DPI, OnUpdateDpi)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
 		CHAIN_MSG_MAP(BaseFrame)
@@ -93,6 +96,8 @@ private:
 	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1);
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
 	void ApplyFont();
+	void CreateImageLists();
+	bool AddFileIcon(CImageList& images, int size) const;
 
 	LRESULT OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
@@ -100,12 +105,17 @@ private:
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 
 	CListViewCtrl m_ModuleList, m_ImportsList, m_ExportsList;
 	CTreeViewCtrl m_Tree;
 	CCustomHorSplitterWindow m_HSplitter, m_MainSplitter;
 	CCustomSplitterWindow m_VSplitter;
 	inline static CFont s_Font;
+	inline static CFont s_OldFont;	// the font before the last change, kept until the views have the new one
+	// the views own their image lists (the controls share them): 16x16 icons at 96 DPI, made again for a new DPI
+	CImageList m_ModuleImages, m_ExportImages, m_ImportImages;
+	std::wstring m_RootPath;
 	int m_RootImage{ -1 };
 	std::unique_ptr<ModuleResolver> m_Resolver;
 

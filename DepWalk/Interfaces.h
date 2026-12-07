@@ -2,6 +2,8 @@
 
 static const UINT WM_UPDATE_DARKMODE = WM_APP + 56;
 static const UINT WM_UPDATE_FONT = WM_APP + 57;
+// the window's DPI changed: sent to the descendants after the app font was made for the new DPI
+static const UINT WM_UPDATE_DPI = WM_APP + 58;
 
 struct IMainFrame {
 	virtual void InitMenu(HMENU) = 0;
