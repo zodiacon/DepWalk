@@ -64,6 +64,11 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	InitMenu(GetMenu());
 	UIAddMenu(GetMenu());
 
+	// not implemented yet
+	UIEnable(ID_FILE_SAVE, false);
+	UIEnable(ID_FILE_SAVE_AS, false);
+	UIEnable(ID_TOOLS_SYSTEMINFORMATION, false);
+
 	if (AppSettings::Get().DarkMode())
 		UISetCheck(ID_OPTIONS_DARKMODE, true);
 
@@ -138,10 +143,19 @@ bool CMainFrame::OpenFile(PCWSTR path) {
 	CWaitCursor wait;
 	if (!pView->ParseModules(path)) {
 		pView->DestroyWindow();
+		// a stale recent-files entry would just fail again
+		if (m_RecentFiles.RemoveFile(path)) {
+			AppSettings::Get().RecentFiles(m_RecentFiles.Files());
+			UpdateRecentFilesMenu();
+		}
+		AtlMessageBox(m_hWnd, (PCWSTR)(CString(L"Failed to open ") + path), IDR_MAINFRAME, MB_ICONERROR);
 		return false;
 	}
-	auto hIcon = pView->GetMainIcon();
-	int index = CImageList(m_view.GetImageList()).AddIcon(hIcon);
+	int index = -1;
+	if (auto hIcon = pView->GetMainIcon()) {
+		index = CImageList(m_view.GetImageList()).AddIcon(hIcon);
+		::DestroyIcon(hIcon);
+	}
 	CString title(path);
 	title = title.Mid(title.ReverseFind(L'\\') + 1);
 	m_view.AddPage(pView->m_hWnd, title, index, pView);
@@ -154,29 +168,41 @@ bool CMainFrame::OpenFile(PCWSTR path) {
 }
 
 void CMainFrame::UpdateRecentFilesMenu() {
-	if (m_RecentFiles.IsEmpty())
+	auto fileMenu = CMenuHandle(GetMenu()).GetSubMenu(0);
+	CMenuHandle menu;
+	CString text;
+	for (int i = 0, count = fileMenu.GetMenuItemCount(); i < count; i++) {
+		fileMenu.GetMenuString(i, text.GetBuffer(128), 128, MF_BYPOSITION);
+		text.ReleaseBuffer();
+		if (text == L"&Recent Files") {
+			menu = fileMenu.GetSubMenu(i);
+			break;
+		}
+	}
+	ATLASSERT(menu);
+	if (!menu)
 		return;
 
-	auto menu = CMenuHandle(GetMenu()).GetSubMenu(0);
-	CString text;
-	int i = 0;
-	for (; ; i++) {
-		menu.GetMenuString(i, text.GetBuffer(128), 128, MF_BYPOSITION);
-		text.ReleaseBuffer();
-		if (text == L"&Recent Files")
-			break;
-	}
-	menu = menu.GetSubMenu(i);
 	while (menu.DeleteMenu(0, MF_BYPOSITION))
 		;
 
-	i = 0;
+	if (m_RecentFiles.IsEmpty()) {
+		menu.AppendMenu(MF_STRING | MF_GRAYED, ID_RECENTFILES_, L"(Empty)");
+		return;
+	}
+
+	int i = 0;
 	for (auto& file : m_RecentFiles.Files())
-		menu.AppendMenu(MF_BYPOSITION, ATL_IDS_MRU_FILE + i++, file.c_str());
+		menu.AppendMenu(MF_STRING, ATL_IDS_MRU_FILE + i++, file.c_str());
 }
 
 LRESULT CMainFrame::OnRecentFile(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
-	auto& path = m_RecentFiles.Files()[wID - ATL_IDS_MRU_FILE];
+	size_t index = wID - ATL_IDS_MRU_FILE;
+	if (index >= m_RecentFiles.Files().size())
+		return 0;
+
+	// copy: OpenFile reorders the list, which would leave a reference into it dangling
+	auto path = m_RecentFiles.Files()[index];
 	OpenFile(path.c_str());
 	return 0;
 }

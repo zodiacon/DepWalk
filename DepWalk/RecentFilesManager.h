@@ -3,6 +3,7 @@
 class RecentFilesManager {
 public:
 	void AddFile(std::wstring const& file);
+	bool RemoveFile(std::wstring const& file);
 	std::vector<std::wstring> const& Files() const;
 	bool IsEmpty() const;
 	void Set(std::vector<std::wstring> files);

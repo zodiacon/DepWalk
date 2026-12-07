@@ -46,9 +46,12 @@ bool CView::ParseModules(PCWSTR path) {
 	WORD icon = 0;
 	auto hIcon = ::ExtractAssociatedIcon(_Module.GetModuleInstance(), fullpath, &icon);
 	int image = -1;
-	if (hIcon)
+	if (hIcon) {
 		image = m_Tree.GetImageList(TVSIL_NORMAL).AddIcon(hIcon);
+		::DestroyIcon(hIcon);
+	}
 	auto [hItem, m] = ParsePE(path, TVI_ROOT, image);
+	m_RootImage = m->Icon;
 	auto tmi = std::make_unique<ModuleTreeInfo>();
 	tmi->Module = m;
 	m_TreeItems.insert({ hItem, std::move(tmi) });
@@ -63,7 +66,18 @@ bool CView::ParseModules(PCWSTR path) {
 }
 
 HICON CView::GetMainIcon() const {
-	return m_Tree.GetImageList().GetIcon(m_Tree.GetImageList().GetImageCount() - 1);
+	// caller owns the returned icon
+	return m_RootImage < 0 ? nullptr : m_Tree.GetImageList().GetIcon(m_RootImage);
+}
+
+std::optional<WORD> CView::ImportOrdinal(libpe::PEImportFunction const& func, bool is64) {
+	if (is64) {
+		if (IMAGE_SNAP_BY_ORDINAL64(func.unThunk.Thunk64.u1.Ordinal))
+			return (WORD)IMAGE_ORDINAL64(func.unThunk.Thunk64.u1.Ordinal);
+	}
+	else if (IMAGE_SNAP_BY_ORDINAL32(func.unThunk.Thunk32.u1.Ordinal))
+		return (WORD)IMAGE_ORDINAL32(func.unThunk.Thunk32.u1.Ordinal);
+	return std::nullopt;
 }
 
 PCWSTR CView::MachineTypeToString(WORD type) {
@@ -98,7 +112,7 @@ CString CView::SubsystemToString(uint32_t type) {
 		default: subsys = L"(Unknown)"; break;
 	}
 	CString temp;
-	temp.Format(L" (%d)\n", (int)type);
+	temp.Format(L" (%d)", (int)type);
 	return subsys + temp;
 }
 
@@ -119,6 +133,7 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 				break;
 			case ColumnType::FileTime:
 				return mi->FullPath.empty() ? L"" : (PCWSTR)mi->GetFileTime();
+			case ColumnType::LinkTime: return mi->GetLinkTimeText();
 			case ColumnType::ImageBase: return mi->GetImageBase() == 0 ? L"" : std::format(L"0x{:X}", mi->GetImageBase()).c_str();
 			case ColumnType::Arch: return MachineTypeToString(mi->GetArch());
 			case ColumnType::Subsystem: return SubsystemToString(mi->GetSubsystem());
@@ -144,8 +159,12 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		auto const& func = mod->Imports[row];
 		switch (tag) {
 			case ColumnType::Name: return func.FuncName.c_str();
-			case ColumnType::Hint: return std::to_wstring(func.ImpByName.Hint).c_str();
-			case ColumnType::Ordinal: return func.ImpByName.Name[0] == 0 ? std::to_wstring(func.unThunk.Thunk32.u1.Ordinal).c_str() : L"0";
+			case ColumnType::Hint:
+				return ImportOrdinal(func, mod->ImporterIs64) ? L"" : std::to_wstring(func.ImpByName.Hint).c_str();
+			case ColumnType::Ordinal:
+				if (auto ordinal = ImportOrdinal(func, mod->ImporterIs64))
+					return std::to_wstring(*ordinal).c_str();
+				break;
 			case ColumnType::UndecoratedName: return func.FuncName.empty() ? L"" : (PCWSTR)UndecorateName(func.FuncName.c_str());
 			case ColumnType::ApiSetHost: return mod->ApiSetHost.c_str();
 		}
@@ -294,7 +313,8 @@ void CView::DoSort(SortInfo const* si) {
 				case ColumnType::Name: return SortHelper::Sort(m1->Name, m2->Name, asc);
 				case ColumnType::Path: return SortHelper::Sort(m1->FullPath, m2->FullPath, asc);
 				case ColumnType::ApiSetHost: return SortHelper::Sort(m1->ApiSetHost, m2->ApiSetHost, asc);
-				case ColumnType::FileTime: return SortHelper::Sort(m1->FileTime, m2->FileTime, asc);
+				case ColumnType::FileTime: return SortHelper::Sort(m1->GetFileTimeValue(), m2->GetFileTimeValue(), asc);
+				case ColumnType::LinkTime: return SortHelper::Sort(m1->GetLinkTime(), m2->GetLinkTime(), asc);
 				case ColumnType::FileSize: return SortHelper::Sort(m1->PE.GetFileSize(), m2->PE.GetFileSize(), asc);
 				case ColumnType::ImageBase: return SortHelper::Sort(m1->GetImageBase(), m2->GetImageBase(), asc);
 				case ColumnType::Arch: return SortHelper::Sort(m1->GetArch(), m2->GetArch(), asc);
@@ -307,11 +327,17 @@ void CView::DoSort(SortInfo const* si) {
 	else if (si->hWnd == m_ImportsList) {
 		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
 
+		auto is64 = mod->ImporterIs64;
+		// imports by name have no ordinal, imports by ordinal have no hint: sort the missing value first
+		auto ordinal = [&](auto& f) { auto o = ImportOrdinal(f, is64); return o ? (int)*o : -1; };
+		auto hint = [&](auto& f) { return ImportOrdinal(f, is64) ? -1 : (int)f.ImpByName.Hint; };
+
 		auto compare = [&](auto& f1, auto& f2) {
 			switch (tag) {
 				case ColumnType::Name: return SortHelper::Sort(f1.FuncName, f2.FuncName, asc);
-				case ColumnType::Hint: return SortHelper::Sort(f1.ImpByName.Hint, f2.ImpByName.Hint, asc);
-				case ColumnType::Ordinal: return SortHelper::Sort(f1.ImpByName.Name[0] ? 0 : f1.unThunk.Thunk32.u1.Ordinal, f2.ImpByName.Name[0] ? 0 : f2.unThunk.Thunk32.u1.Ordinal, asc);
+				case ColumnType::Hint: return SortHelper::Sort(hint(f1), hint(f2), asc);
+				case ColumnType::Ordinal: return SortHelper::Sort(ordinal(f1), ordinal(f2), asc);
+				case ColumnType::UndecoratedName: return SortHelper::Sort(UndecorateName(f1.FuncName.c_str()), UndecorateName(f2.FuncName.c_str()), asc);
 			}
 			return false;
 		};
@@ -327,6 +353,7 @@ void CView::DoSort(SortInfo const* si) {
 				case ColumnType::Ordinal: return SortHelper::Sort(f1.Ordinal, f2.Ordinal, asc);
 				case ColumnType::RVA: return SortHelper::Sort(f1.FuncRVA, f2.FuncRVA, asc);
 				case ColumnType::NameRVA: return SortHelper::Sort(f1.NameRVA, f2.NameRVA, asc);
+				case ColumnType::UndecoratedName: return SortHelper::Sort(UndecorateName(f1.FuncName.c_str()), UndecorateName(f2.FuncName.c_str()), asc);
 			}
 			return false;
 		};
@@ -351,7 +378,8 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 
 	auto hLib = apiSet || fullpath ? nullptr : ::LoadLibraryEx(name, nullptr, DONT_RESOLVE_DLL_REFERENCES);
 	auto ext = wcsrchr(name, L'.');
-	if (!apiSet && !fullpath && hLib == nullptr && _wcsicmp(ext, L".sys") == 0) {
+	auto isSys = ext && _wcsicmp(ext, L".sys") == 0;
+	if (!apiSet && !fullpath && hLib == nullptr && isSys) {
 		//
 		// try in drivers directory for sys files
 		//
@@ -372,10 +400,8 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 		// icon setting
 		//
 		icon = apiSet ? 1 : 0;
-		if (icon == 0) {
-			if (_wcsicmp(ext, L".sys") == 0)
-				icon = 3;
-		}
+		if (icon == 0 && isSys)
+			icon = 3;
 	}
 	m->IsApiSet = apiSet;
 	if (apiSet || fullpath) {
@@ -418,6 +444,7 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 					auto nodeImports = std::make_unique<ModuleTreeInfo>();
 					nodeImports->Imports = lib.ImportFunc;
 					nodeImports->Module = m2;
+				nodeImports->ImporterIs64 = m->PE->GetFileInfo()->IsPE64;
 					if (m2->IsApiSet)
 						nodeImports->ApiSetHost = ApiSetHostText(libname.c_str(), m->Name.c_str());
 					m_TreeItems.insert({ hSubItem, std::move(nodeImports) });
@@ -536,6 +563,13 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	return 0;
 }
 
+LRESULT CView::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	// tree views never destroy their image list, and the module list shares it (LVS_SHAREIMAGELISTS)
+	m_Tree.GetImageList(TVSIL_NORMAL).Destroy();
+	bHandled = FALSE;
+	return 0;
+}
+
 CString const& ModuleInfo::GetFileTime() const {
 	if (!FullPath.empty() && m_FileTimeAsString.IsEmpty()) {
 		auto hFile = ::CreateFile(FullPath.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -550,6 +584,29 @@ CString const& ModuleInfo::GetFileTime() const {
 		}
 	}
 	return m_FileTimeAsString;
+}
+
+ULONG64 ModuleInfo::GetFileTimeValue() const {
+	GetFileTime();	// FileTime is filled in on first use
+	return FileTime;
+}
+
+DWORD ModuleInfo::GetLinkTime() const {
+	return PE ? PE->GetNTHeader()->NTHdr32.FileHeader.TimeDateStamp : 0;
+}
+
+CString const& ModuleInfo::GetLinkTimeText() const {
+	if (m_LinkTimeAsString.IsEmpty()) {
+		if (auto stamp = GetLinkTime(); stamp) {
+			// seconds since 1970 -> FILETIME (100ns units since 1601)
+			ULONG64 ft = stamp * 10000000ULL + 116444736000000000ULL;
+			WCHAR text[96];
+			DWORD flags = FDTF_SHORTDATE | FDTF_SHORTTIME | FDTF_NOAUTOREADINGORDER;
+			if (::SHFormatDateTime((FILETIME*)&ft, &flags, text, _countof(text)))
+				m_LinkTimeAsString = text;
+		}
+	}
+	return m_LinkTimeAsString;
 }
 
 ULONG64 ModuleInfo::GetImageBase() const {

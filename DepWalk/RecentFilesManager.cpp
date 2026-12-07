@@ -10,6 +10,10 @@ void RecentFilesManager::AddFile(std::wstring const& file) {
 		m_files.resize(m_files.size() - 1);
 }
 
+bool RecentFilesManager::RemoveFile(std::wstring const& file) {
+	return std::erase(m_files, file) > 0;
+}
+
 std::vector<std::wstring> const& RecentFilesManager::Files() const {
 	return m_files;
 }

@@ -17,12 +17,16 @@ struct ModuleInfo {
 	std::wstring ApiSetHost;
 	mutable ULONG64 FileTime{ 0 };
 	CString const& GetFileTime() const;
+	ULONG64 GetFileTimeValue() const;
+	DWORD GetLinkTime() const;
+	CString const& GetLinkTimeText() const;
 	ULONG64 GetImageBase() const;
 	WORD GetArch() const;
 	WORD GetSubsystem() const;
 
 private:
 	mutable CString m_FileTimeAsString;
+	mutable CString m_LinkTimeAsString;
 	mutable ULONG64 m_ImageBase{ 0 };
 	mutable WORD m_Arch{ 0 };
 	mutable WORD m_Subsystem{ 0 };
@@ -32,6 +36,7 @@ struct ModuleTreeInfo {
 	std::vector<libpe::PEImportFunction> Imports;
 	ModuleInfo* Module{ nullptr };
 	std::wstring ApiSetHost;	// host resolved for this node's importer, if Module is an API set
+	bool ImporterIs64{ false };	// thunk format of the importing module (PE32+ uses 64-bit thunks)
 };
 
 class CView : 
@@ -57,11 +62,13 @@ public:
 	static CString UndecorateName(PCSTR name);
 	static PCWSTR MachineTypeToString(WORD arch);
 	static CString SubsystemToString(uint32_t type);
+	static std::optional<WORD> ImportOrdinal(libpe::PEImportFunction const& func, bool is64);
 
 protected:
 	BEGIN_MSG_MAP(CView)
 		MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
+		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 		MESSAGE_HANDLER(WM_UPDATE_FONT, OnUpdateFont)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
@@ -86,6 +93,7 @@ private:
 	void ApplyFont();
 
 	LRESULT OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
@@ -96,6 +104,7 @@ private:
 	CCustomHorSplitterWindow m_HSplitter, m_MainSplitter;
 	CCustomSplitterWindow m_VSplitter;
 	inline static CFont s_Font;
+	int m_RootImage{ -1 };
 
 	struct Compare {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {
