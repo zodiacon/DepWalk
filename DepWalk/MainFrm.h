@@ -31,6 +31,10 @@ public:
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_EDIT_FIND, OnFind)
+		COMMAND_ID_HANDLER(ID_EDIT_FINDNEXT, OnFindNext)
+		COMMAND_ID_HANDLER(ID_EDIT_FINDPREVIOUS, OnFindNext)
+		COMMAND_HANDLER(IDC_FINDBOX, EN_CHANGE, OnFindChanged)
 		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_VIEW_TOOLBAR, OnViewToolBar)
@@ -62,6 +66,10 @@ public:
 
 private:
 	void InitMenu(HMENU hMenu) override;
+	void ClearFind() override;
+	// the find box's font and band size, for the frame's DPI
+	void UpdateFindBand();
+	std::wstring FindText() const;
 	void SetAlwaysOnTop(bool alwaysOnTop);
 	void UpdateRecentFilesMenu();
 	// the active tab's file and counts, in panes sized to fit them
@@ -80,6 +88,9 @@ private:
 	LRESULT OnDropFiles(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnSize(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled);
 	LRESULT OnPageActivated(int /*idCtrl*/, LPNMHDR /*pnmh*/, BOOL& /*bHandled*/);
+	LRESULT OnFind(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnFindNext(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnFindChanged(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled);
 	LRESULT OnFileExit(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnFileOpen(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
@@ -104,5 +115,8 @@ private:
 
 	CNativeCustomTabView m_view;
 	CToolBarCtrl m_ToolBar;
+	CEdit m_FindBox;	// in the rebar's second band
+	CFont m_FindFont;
+	CStatic m_BandFiller;	// the rebar's last band, which takes the rest of the row
 	RecentFilesManager m_RecentFiles;
 };

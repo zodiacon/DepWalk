@@ -21,9 +21,32 @@ static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
 	{ 0 },
 	{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
+	{ 0 },
+	{ ID_EDIT_FINDNEXT, IDI_FIND },
 };
 
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
+	// the find box's own keys, before the accelerators (Ctrl+C, Ctrl+V... are the edit control's there)
+	if (pMsg->hwnd == m_FindBox && pMsg->message == WM_KEYDOWN) {
+		bool ctrl = ::GetKeyState(VK_CONTROL) < 0;
+		switch (pMsg->wParam) {
+			case VK_RETURN:
+				PostMessage(WM_COMMAND, ::GetKeyState(VK_SHIFT) < 0 ? ID_EDIT_FINDPREVIOUS : ID_EDIT_FINDNEXT);
+				return TRUE;
+			case VK_ESCAPE:
+				ClearFind();
+				if (auto view = ActiveView())
+					view->SetFocus();
+				return TRUE;
+			case VK_BACK: case VK_DELETE: case VK_INSERT: case VK_HOME: case VK_END: case VK_LEFT: case VK_RIGHT:
+				return FALSE;
+			case 'A': case 'C': case 'V': case 'X': case 'Z':
+				if (ctrl)
+					return FALSE;
+				break;
+		}
+	}
+
 	if (CFrameWindowImpl<CMainFrame>::PreTranslateMessage(pMsg))
 		return TRUE;
 
@@ -44,6 +67,9 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_TREE_GOTOORIGINAL, view && view->CanGoToOriginal());
 	UIEnable(ID_TREE_LOCATEMODULE, view && view->CanLocateModule());
 	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
+	bool findText = view && m_FindBox.GetWindowTextLength() > 0;
+	UIEnable(ID_EDIT_FINDNEXT, findText);
+	UIEnable(ID_EDIT_FINDPREVIOUS, findText);
 	UIUpdateToolBar();
 	return FALSE;
 }
@@ -57,6 +83,25 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 
 	AddSimpleReBarBand(m_ToolBar);
 	UIAddToolBar(m_ToolBar);
+
+	// the find box, a band of its own: the rebar sends its notifications on to the frame
+	m_FindBox.Create(m_hWndToolBar, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 0, IDC_FINDBOX);
+	m_FindBox.SetCueBannerText(L"Module or function name", TRUE);
+	// the spaces keep the label off the box (dark mode draws it right-aligned against the box)
+	AddSimpleReBarBand(m_FindBox, L"Find:  ");
+	{
+		// an empty last band: the last band in a row fills it, and the find box keeps its width
+		// it needs a child: the rebar gives no space to a band without one
+		m_BandFiller.Create(m_hWndToolBar, rcDefault, nullptr, WS_CHILD | WS_VISIBLE);
+		REBARBANDINFO band{ sizeof(band), RBBIM_STYLE | RBBIM_ID | RBBIM_CHILD | RBBIM_CHILDSIZE };
+		band.fStyle = RBBS_NOGRIPPER;
+		band.wID = ATL_IDW_BAND_FIRST + 2;
+		band.hwndChild = m_BandFiller;
+		CReBarCtrl(m_hWndToolBar).InsertBand(-1, &band);
+	}
+	// the tool bar's band was sized before its neighbors came: as wide as its buttons, or it shows a chevron
+	UpdateToolBarBand();
+	UpdateFindBand();
 
 	CreateSimpleStatusBar();
 
@@ -134,8 +179,85 @@ LRESULT CMainFrame::OnSize(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, 
 }
 
 LRESULT CMainFrame::OnPageActivated(int /*idCtrl*/, LPNMHDR /*pnmh*/, BOOL& /*bHandled*/) {
+	// the find box is the frame's: the view coming up takes its text
+	if (auto view = ActiveView())
+		view->SetFilter(FindText());
 	UpdateStatusBar();
 	return 0;
+}
+
+std::wstring CMainFrame::FindText() const {
+	CString text;
+	m_FindBox.GetWindowText(text);
+	return (PCWSTR)text;
+}
+
+void CMainFrame::ClearFind() {
+	m_FindBox.SetWindowText(L"");
+	// EN_CHANGE does the same; this doesn't depend on its getting here first
+	if (auto view = ActiveView())
+		view->SetFilter(L"");
+}
+
+LRESULT CMainFrame::OnFind(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	m_FindBox.SetFocus();
+	m_FindBox.SetSel(0, -1);
+	return 0;
+}
+
+LRESULT CMainFrame::OnFindNext(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto view = ActiveView();
+	if (!view || !view->FindInTree(FindText(), wID == ID_EDIT_FINDNEXT))
+		::MessageBeep((UINT)-1);
+	return 0;
+}
+
+LRESULT CMainFrame::OnFindChanged(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (auto view = ActiveView())
+		view->SetFilter(FindText());
+	return 0;
+}
+
+void CMainFrame::UpdateFindBand() {
+	auto dpi = DpiHelper::GetDpi(m_hWnd);
+	// the controls' own font, at the frame's DPI
+	LOGFONT lf;
+	::SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(lf), &lf, 0, dpi);
+	CFont font;
+	font.CreateFontIndirect(&lf);
+	m_FindBox.SetFont(font);
+	if (m_FindFont)
+		m_FindFont.DeleteObject();
+	m_FindFont.Attach(font.Detach());
+
+	CClientDC dc(m_FindBox);
+	auto oldFont = dc.SelectFont(m_FindFont);
+	TEXTMETRIC tm;
+	dc.GetTextMetrics(&tm);
+	dc.SelectFont(oldFont);
+
+	CReBarCtrl rebar(m_hWndToolBar);
+	int index = rebar.IdToIndex(ATL_IDW_BAND_FIRST + 1);
+	if (index < 0)
+		return;
+	REBARBANDINFO band{ sizeof(band), RBBIM_CHILDSIZE | RBBIM_IDEALSIZE | RBBIM_STYLE };
+	rebar.GetBandInfo(index, &band);
+	int width = DpiHelper::Scale(200, dpi);
+	band.cyMinChild = tm.tmHeight + DpiHelper::Scale(8, dpi);
+	band.cxMinChild = band.cxIdeal = width;
+	// no gripper, so it can't be dragged wider (a fixed size band would go to the row's end)
+	band.fStyle |= RBBS_NOGRIPPER;
+	rebar.SetBandInfo(index, &band);
+	CRect borders;
+	rebar.GetBandBorders(index, &borders);
+	band.fMask = RBBIM_SIZE;
+	band.cx = borders.left + width + borders.right;
+	rebar.SetBandInfo(index, &band);
+	// the filler band after it takes what's left, but not the tool bar's room: that grows back to its buttons
+	if (int filler = rebar.IdToIndex(ATL_IDW_BAND_FIRST + 2); filler >= 0)
+		rebar.MaximizeBand(filler);
+	if (int toolbar = rebar.IdToIndex(ATL_IDW_BAND_FIRST); toolbar >= 0)
+		rebar.MaximizeBand(toolbar, TRUE);
 }
 
 void CMainFrame::UpdateStatusBar() {
@@ -203,6 +325,7 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_TREE_GOTOORIGINAL, IDI_GOTO },
 		{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
 		{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
+		{ ID_EDIT_FIND, IDI_FIND },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
@@ -223,6 +346,7 @@ LRESULT CMainFrame::OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPara
 
 	ToolbarHelper::UpdateToolBarImages(m_ToolBar, s_ToolBarButtons, _countof(s_ToolBarButtons));
 	UpdateToolBarBand();
+	UpdateFindBand();
 
 	InitMenu(GetMenu());
 	DrawMenuBar();
@@ -254,6 +378,8 @@ void CMainFrame::UpdateToolBarBand() {
 	band.cxMinChild = rcFirst.right;
 	band.cx = band.cxIdeal = rcLast.right;
 	rebar.SetBandInfo(index, &band);
+	// cx counts the band's header too: the ideal width is the buttons', so the find band gets the rest
+	rebar.MaximizeBand(index, TRUE);
 }
 
 void CMainFrame::UpdateTabImages() {

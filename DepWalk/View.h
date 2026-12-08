@@ -9,6 +9,7 @@
 #include <PEFile.h>
 #include "ModuleResolver.h"
 #include <unordered_set>
+#include <functional>
 
 struct ModuleInfo {
 	PEFile PE;
@@ -79,6 +80,11 @@ public:
 	bool CanGoToOriginal() const;
 	bool CanLocateModule() const;
 	bool HasProblems() const;
+
+	// the find box: the lists show only the rows whose name contains text, in any case ("": all of them)
+	void SetFilter(std::wstring const& text);
+	// selects the next (or previous) tree node whose module's name contains text; false if there's none
+	bool FindInTree(std::wstring const& text, bool next);
 	CString GetColumnText(HWND h, int row, int col) const;
 	int GetRowImage(HWND h, int row, int col) const;
 	void OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew);
@@ -146,6 +152,11 @@ private:
 	HTREEITEM NextItem(HTREEITEM hItem) const;
 	HTREEITEM PreviousItem(HTREEITEM hItem) const;
 	HTREEITEM LastItem() const;
+	// selects the first node after (or before) the selected one that matches, round the tree once
+	bool SelectNextNode(std::function<bool(HTREEITEM)> const& match, bool next, bool focus);
+	// the rows the filter leaves in each list, as indices into m_Modules, the node's Imports and ExportsOf(node)
+	void UpdateModuleRows();
+	void UpdateNodeRows();
 	// the node whose module is expanded elsewhere in the tree (nullptr: none, or it's the node itself)
 	HTREEITEM OriginalNode(HTREEITEM hItem) const;
 	ModuleInfo* ApiSetHostModule(PCWSTR apiSet, PCWSTR importer);
@@ -179,6 +190,8 @@ private:
 	int m_RootImage{ -1 };
 	std::unique_ptr<ModuleResolver> m_Resolver;
 	Summary m_Summary;
+	std::wstring m_Filter;	// lowercase
+	std::vector<size_t> m_ModuleRows, m_ImportRows, m_ExportRows;
 
 	struct Compare {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {

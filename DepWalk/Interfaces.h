@@ -7,4 +7,6 @@ static const UINT WM_UPDATE_DPI = WM_APP + 58;
 
 struct IMainFrame {
 	virtual void InitMenu(HMENU) = 0;
+	// empties the find box, so the views' lists show every row
+	virtual void ClearFind() = 0;
 };

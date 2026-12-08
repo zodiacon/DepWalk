@@ -26,9 +26,11 @@
 #define IDI_LOCATE                      219
 #define IDI_GOTO                        220
 #define IDI_COLLAPSE                    221
+#define IDI_FIND                        222
 #define IDC_VERSION                     1000
 #define IDC_COPYRIGHT                   1001
 #define IDC_SYSLINK                     1002
+#define IDC_FINDBOX                     1003
 #define ID_WINDOW_CLOSE                 32772
 #define ID_WINDOW_CLOSE_ALL             32773
 #define ID_OPTIONS_DARKMODE             32775
@@ -44,14 +46,16 @@
 #define ID_MODULE_NEXTPROBLEM           32785
 #define ID_MODULE_PREVIOUSPROBLEM       32786
 #define ID_TREE_COLLAPSEALL             32787
+#define ID_EDIT_FINDNEXT                32788
+#define ID_EDIT_FINDPREVIOUS            32789
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        222
-#define _APS_NEXT_COMMAND_VALUE         32788
-#define _APS_NEXT_CONTROL_VALUE         1003
+#define _APS_NEXT_RESOURCE_VALUE        223
+#define _APS_NEXT_COMMAND_VALUE         32790
+#define _APS_NEXT_CONTROL_VALUE         1004
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

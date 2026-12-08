@@ -85,7 +85,7 @@ bool CView::ParseModules(PCWSTR path) {
 
 	m_Tree.SetRedraw(TRUE);
 
-	m_ModuleList.SetItemCount((int)m_Modules.size());
+	UpdateModuleRows();
 
 	return true;
 }
@@ -269,10 +269,87 @@ CString CView::SubsystemToString(uint32_t type) {
 	return subsys + temp;
 }
 
+namespace {
+	// whether text contains pattern (lowercase), in any case; function names are ASCII
+	template<typename Char>
+	bool ContainsNoCase(std::basic_string_view<Char> text, std::wstring_view pattern) {
+		if (pattern.size() > text.size())
+			return false;
+		for (size_t i = 0; i + pattern.size() <= text.size(); i++) {
+			size_t j = 0;
+			while (j < pattern.size() && ::towlower((wchar_t)(std::make_unsigned_t<Char>)text[i + j]) == pattern[j])
+				j++;
+			if (j == pattern.size())
+				return true;
+		}
+		return false;
+	}
+	bool ContainsNoCase(std::wstring const& text, std::wstring_view pattern) {
+		return ContainsNoCase(std::wstring_view(text), pattern);
+	}
+	bool ContainsNoCase(std::string const& text, std::wstring_view pattern) {
+		return ContainsNoCase(std::string_view(text), pattern);
+	}
+}
+
+void CView::SetFilter(std::wstring const& text) {
+	auto filter = text;
+	std::transform(filter.begin(), filter.end(), filter.begin(), ::towlower);
+	if (filter == m_Filter)
+		return;
+	m_Filter = std::move(filter);
+	// the rows selected now aren't the same items once filtered
+	for (auto list : { &m_ModuleList, &m_ImportsList, &m_ExportsList })
+		list->SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+	UpdateModuleRows();
+	UpdateNodeRows();
+}
+
+void CView::UpdateModuleRows() {
+	m_ModuleRows.clear();
+	for (size_t i = 0; i < m_Modules.size(); i++)
+		if (ContainsNoCase(m_Modules[i]->Name, m_Filter))
+			m_ModuleRows.push_back(i);
+	m_ModuleList.SetItemCount((int)m_ModuleRows.size());
+	m_ModuleList.Invalidate();
+}
+
+void CView::UpdateNodeRows() {
+	m_ImportRows.clear();
+	m_ExportRows.clear();
+	if (auto node = SelectedNode()) {
+		for (size_t i = 0; i < node->Imports.size(); i++)
+			if (ContainsNoCase(node->Imports[i].FuncName, m_Filter))
+				m_ImportRows.push_back(i);
+		auto& exports = ExportsOf(*node);
+		for (size_t i = 0; i < exports.size(); i++)
+			if (ContainsNoCase(exports[i].FuncName, m_Filter))
+				m_ExportRows.push_back(i);
+	}
+	m_ImportsList.SetItemCount((int)m_ImportRows.size());
+	m_ExportsList.SetItemCount((int)m_ExportRows.size());
+	m_ImportsList.Invalidate();
+	m_ExportsList.Invalidate();
+}
+
+bool CView::FindInTree(std::wstring const& text, bool next) {
+	std::wstring pattern(text);
+	std::transform(pattern.begin(), pattern.end(), pattern.begin(), ::towlower);
+	if (pattern.empty())
+		return false;
+	// the focus stays where it is (the find box), so Enter finds the next one
+	return SelectNextNode([&](HTREEITEM hItem) {
+		auto it = m_TreeItems.find(hItem);
+		return it != m_TreeItems.end() && it->second->Module && ContainsNoCase(it->second->Module->Name, pattern);
+		}, next, false);
+}
+
 CString CView::GetColumnText(HWND h, int row, int col) const {
 	auto tag = GetColumnManager(h)->GetColumnTag<ColumnType>(col);
 	if (h == m_ModuleList) {
-		auto& mi = m_Modules[row];
+		if (row >= (int)m_ModuleRows.size())
+			return CString();
+		auto& mi = m_Modules[m_ModuleRows[row]];
 		switch (tag) {
 			case ColumnType::Name: return mi->Name.c_str();
 			case ColumnType::Path: return mi->FullPath.c_str();
@@ -294,7 +371,9 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		}
 	}
 	else if (h == m_ExportsList) {
-		auto& exp = ExportsOf(*SelectedNode())[row];
+		if (row >= (int)m_ExportRows.size())
+			return CString();
+		auto& exp = ExportsOf(*SelectedNode())[m_ExportRows[row]];
 		switch (tag) {
 			case ColumnType::Name: return exp.FuncName.c_str();
 			case ColumnType::ForwardedName: return exp.ForwarderName.c_str();
@@ -305,8 +384,10 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		}
 	}
 	else {
+		if (row >= (int)m_ImportRows.size())
+			return CString();
 		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
-		auto const& func = mod->Imports[row];
+		auto const& func = mod->Imports[m_ImportRows[row]];
 		switch (tag) {
 			case ColumnType::Name: return func.FuncName.c_str();
 			case ColumnType::Hint:
@@ -331,11 +412,14 @@ CString CView::UndecorateName(PCSTR name) {
 
 int CView::GetRowImage(HWND h, int row, int col) const {
 	if (h == m_ModuleList) {
-		auto& mi = m_Modules[row];
-		return mi->Icon;
+		if (row >= (int)m_ModuleRows.size())
+			return -1;
+		return m_Modules[m_ModuleRows[row]]->Icon;
 	}
 	else if (h == m_ExportsList) {
-		auto& exp = ExportsOf(*SelectedNode())[row];
+		if (row >= (int)m_ExportRows.size())
+			return -1;
+		auto& exp = ExportsOf(*SelectedNode())[m_ExportRows[row]];
 		int image = exp.ForwarderName.empty() ? 1 : 0;
 		if (m_UsedOrdinals.contains(exp.Ordinal) || (!exp.FuncName.empty() && m_UsedNames.contains(exp.FuncName)))
 			image += 2;
@@ -343,24 +427,20 @@ int CView::GetRowImage(HWND h, int row, int col) const {
 	}
 	else {
 		auto node = SelectedNode();
-		auto resolved = IsImportResolved(*node, node->Imports[row]);
+		if (!node || row >= (int)m_ImportRows.size())
+			return -1;
+		auto resolved = IsImportResolved(*node, node->Imports[m_ImportRows[row]]);
 		return resolved && !*resolved ? 1 : 0;
 	}
 }
 
 void CView::OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew) {
 	ATLASSERT(m_Tree.GetSelectedItem() == hNew);
-	if (auto it = m_TreeItems.find(hNew); it != m_TreeItems.end()) {
-		m_ImportsList.SetItemCount((int)it->second->Imports.size());
-		UpdateUsedExports();
-		m_ExportsList.SetItemCount((int)ExportsOf(*it->second).size());
+	UpdateUsedExports();
+	UpdateNodeRows();
+	if (m_TreeItems.contains(hNew)) {
 		Sort(m_ExportsList);
 		Sort(m_ImportsList);
-	}
-	else {
-		m_ImportsList.SetItemCount(0);
-		m_ExportsList.SetItemCount(0);
-		UpdateUsedExports();
 	}
 }
 
@@ -477,8 +557,17 @@ LRESULT CView::OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl
 		::MessageBeep((UINT)-1);
 		return 0;
 	}
+	size_t index = pos - m_Modules.begin();
+	auto row = std::ranges::find(m_ModuleRows, index);
+	if (row == m_ModuleRows.end()) {
+		// filtered out: the find box is cleared to show it
+		Frame()->ClearFind();
+		row = std::ranges::find(m_ModuleRows, index);
+		if (row == m_ModuleRows.end())
+			return 0;
+	}
 
-	m_ModuleList.SelectItem(static_cast<int>(pos - m_Modules.begin()));
+	m_ModuleList.SelectItem(static_cast<int>(row - m_ModuleRows.begin()));
 	m_ModuleList.SetFocus();
 
 	return 0;
@@ -580,7 +669,12 @@ HTREEITEM CView::LastItem() const {
 }
 
 LRESULT CView::OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
-	bool next = wID == ID_MODULE_NEXTPROBLEM;
+	if (!SelectNextNode([this](HTREEITEM hItem) { return IsProblemNode(hItem); }, wID == ID_MODULE_NEXTPROBLEM, true))
+		::MessageBeep((UINT)-1);
+	return 0;
+}
+
+bool CView::SelectNextNode(std::function<bool(HTREEITEM)> const& match, bool next, bool focus) {
 	auto hStart = m_Tree.GetSelectedItem();
 	if (!hStart)
 		hStart = m_Tree.GetRootItem();
@@ -590,17 +684,18 @@ LRESULT CView::OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, B
 		hItem = next ? NextItem(hItem) : PreviousItem(hItem);
 		if (!hItem)
 			hItem = next ? m_Tree.GetRootItem() : LastItem();
-		if (hItem == hStart)
-			break;
-		if (IsProblemNode(hItem)) {
+		// the selected node is the last one tried: it may be the only match
+		if (match(hItem)) {
 			m_Tree.SelectItem(hItem);
 			m_Tree.EnsureVisible(hItem);
-			m_Tree.SetFocus();
-			return 0;
+			if (focus)
+				m_Tree.SetFocus();
+			return true;
 		}
+		if (hItem == hStart)
+			break;
 	}
-	::MessageBeep((UINT)-1);
-	return 0;
+	return false;
 }
 
 LRESULT CView::OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
@@ -676,6 +771,7 @@ void CView::DoSort(SortInfo const* si) {
 			return false;
 		};
 		std::ranges::sort(m_Modules, compare);
+		UpdateModuleRows();
 	}
 	else if (si->hWnd == m_ImportsList) {
 		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
@@ -695,6 +791,7 @@ void CView::DoSort(SortInfo const* si) {
 			return false;
 		};
 		std::ranges::sort(mod->Imports, compare);
+		UpdateNodeRows();
 	}
 	else {
 		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
@@ -711,6 +808,7 @@ void CView::DoSort(SortInfo const* si) {
 			return false;
 		};
 		std::ranges::sort(ExportsOf(*mod), compare);
+		UpdateNodeRows();
 	}
 }
 
