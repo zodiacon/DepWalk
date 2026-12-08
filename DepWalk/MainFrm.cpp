@@ -207,6 +207,13 @@ LRESULT CMainFrame::OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 	return 0;
 }
 
+LRESULT CMainFrame::OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto page = m_view.GetActivePage();
+	if (page >= 0)
+		::SendMessage(m_view.GetPageHWND(page), WM_COMMAND, wID, 0);
+	return 0;
+}
+
 bool CMainFrame::OpenFile(PCWSTR path) {
 	auto pView = new CView(this);
 	pView->Create(m_view, rcDefault, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0);

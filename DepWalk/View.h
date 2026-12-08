@@ -17,6 +17,11 @@ struct ModuleInfo {
 	std::vector<libpe::PEExportFunction> Exports;	// ordinals include the export directory's base
 	std::unordered_set<std::string> ExportNames;
 	std::unordered_set<DWORD> ExportOrdinals;
+	// "MODULE.Function" or "MODULE.#ordinal" of each forwarded export, by name and by ordinal
+	std::unordered_map<std::string, std::string> ForwardedNames;
+	std::unordered_map<DWORD, std::string> ForwardedOrdinals;
+	HTREEITEM TreeItem{ nullptr };	// the node its dependencies are expanded under
+	bool HasDependencies{ false };	// it has imports of its own (static or delay-loaded), shown under TreeItem only
 	int Icon{ 0 };
 	bool IsApiSet{ false };
 	bool MachineMismatch{ false };	// resolved to an image of another architecture
@@ -47,6 +52,7 @@ struct ModuleTreeInfo {
 	// the module whose exports the imports bind to: Module, or an API set's host (nullptr: not known)
 	ModuleInfo* Target{ nullptr };
 	int MissingImports{ 0 };	// imports Target doesn't export
+	bool Forwarded{ false };	// loaded because exports the parent node uses forward to it
 };
 
 class CView : 
@@ -77,6 +83,8 @@ public:
 	// the image indices of the module icons; each has a copy with the "imports missing" badge FixedModuleIcons later,
 	// and the opened file's icon comes after those
 	enum ModuleIcon { IconModule, IconApiSet, IconMissing, IconSysFile, FixedModuleIcons = 4 };
+	// tree overlays (INDEXTOOVERLAYMASK), whose images follow the badged module icons; the opened file's icon is after them
+	enum TreeOverlay { OverlayRepeated = 1, OverlayForwarded, OverlayForwardedRepeated, OverlayCount = 3 };
 
 protected:
 	BEGIN_MSG_MAP(CView)
@@ -86,6 +94,7 @@ protected:
 		MESSAGE_HANDLER(WM_UPDATE_FONT, OnUpdateFont)
 		MESSAGE_HANDLER(WM_UPDATE_DPI, OnUpdateDpi)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
+		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
 		CHAIN_MSG_MAP(BaseFrame)
 		CHAIN_MSG_MAP(CVirtualListView<CView>)
@@ -107,8 +116,13 @@ private:
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
 	void ApplyFont();
 	void CreateImageLists();
+	static void AddTreeOverlays(CImageList& images, int size);
+	// forwardDepth: 0 for an import table's entry; above 0 for a module loaded for forwarded exports
 	void AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
-		std::vector<libpe::PEImportFunction> imports, bool delayLoad);
+		std::vector<libpe::PEImportFunction> imports, bool delayLoad, int forwardDepth = 0);
+	void MarkRepeatedNodes();
+	// the node whose module is expanded elsewhere in the tree (nullptr: none, or it's the node itself)
+	HTREEITEM OriginalNode(HTREEITEM hItem) const;
 	ModuleInfo* ApiSetHostModule(PCWSTR apiSet, PCWSTR importer);
 	// whether the node's target exports func (nullopt: not known, as the target isn't)
 	std::optional<bool> IsImportResolved(ModuleTreeInfo const& node, libpe::PEImportFunction const& func) const;
@@ -121,6 +135,7 @@ private:
 	LRESULT OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);

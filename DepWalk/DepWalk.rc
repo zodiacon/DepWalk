@@ -76,6 +76,7 @@ BEGIN
     POPUP "&Module"
     BEGIN
         MENUITEM "&Locate in Module List",      ID_TREE_LOCATEMODULE
+        MENUITEM "&Go to Original",             ID_TREE_GOTOORIGINAL
     END
     POPUP "&Tools"
     BEGIN
@@ -138,6 +139,8 @@ IDI_MOD_ERROR           ICON                    "res\\Error.ico"
 IDI_SYSFILE             ICON                    "res\\sysfile.ico"
 
 IDI_CHECK               ICON                    "res\\check.ico"
+
+IDI_FORWARD             ICON                    "res\\forward.ico"
 
 
 /////////////////////////////////////////////////////////////////////////////

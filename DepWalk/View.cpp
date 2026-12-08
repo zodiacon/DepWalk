@@ -76,6 +76,7 @@ bool CView::ParseModules(PCWSTR path) {
 	auto tmi = std::make_unique<ModuleTreeInfo>();
 	tmi->Module = m;
 	m_TreeItems.insert({ hItem, std::move(tmi) });
+	MarkRepeatedNodes();
 	m_Tree.Expand(m_Tree.GetRootItem(), TVE_EXPAND);
 	m_Tree.SelectItem(hItem);
 
@@ -142,6 +143,8 @@ void CView::CreateImageLists() {
 	auto modules = create({ IDI_DLL, IDI_INTERFACE, IDI_MOD_ERROR, IDI_SYSFILE });
 	addBadged(modules, IDI_MOD_ERROR);	// imports that the module doesn't export
 	ATLASSERT(modules.GetImageCount() == 2 * FixedModuleIcons);
+	AddTreeOverlays(modules, size);
+	ATLASSERT(modules.GetImageCount() == 2 * FixedModuleIcons + OverlayCount);
 	if (m_RootImage >= modules.GetImageCount()) {
 		// a placeholder if the icon can't be had again, so the root's index stays valid
 		if (!AddFileIcon(modules, size)) {
@@ -165,6 +168,56 @@ void CView::CreateImageLists() {
 			current->Destroy();
 		current->Attach(made->Detach());
 	}
+}
+
+//
+// the tree's overlay images: the shell's shortcut arrow for a node whose module is expanded elsewhere, a forward arrow
+// in the top-left corner for a module loaded for forwarded exports, and both
+//
+void CView::AddTreeOverlays(CImageList& images, int size) {
+	// a transparent image: no color, and a mask that's all "transparent"
+	std::vector<BYTE> maskBits(((size + 15) / 16) * 2 * size, 0xff);
+	CBitmap mask, color;
+	mask.CreateBitmap(size, size, 1, 1, maskBits.data());
+	BITMAPINFO bmi{ { sizeof(BITMAPINFOHEADER), size, -size, 1, 32 } };
+	void* bits;
+	color.Attach(::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
+	ICONINFO ii{ TRUE, 0, 0, mask, color };
+	auto hBlank = ::CreateIconIndirect(&ii);
+
+	HICON hLink = nullptr;
+	SHSTOCKICONINFO sii{ sizeof(sii) };
+	if (SUCCEEDED(::SHGetStockIconInfo(SIID_LINK, SHGSI_ICONLOCATION, &sii)))
+		::SHDefExtractIcon(sii.szPath, sii.iIcon, 0, &hLink, nullptr, size);
+
+	CImageList bases;
+	bases.Create(size, size, ILC_COLOR32 | ILC_MASK, 2, 0);
+	bases.AddIcon(hLink ? hLink : hBlank);
+	bases.AddIcon(hBlank);
+	int badgeSize = (std::max)(size * 5 / 8, 8);
+	CImageList badge;
+	badge.Create(badgeSize, badgeSize, ILC_COLOR32 | ILC_MASK, 1, 0);
+	auto hForward = AtlLoadIconImage(IDI_FORWARD, LR_DEFAULTCOLOR, badgeSize, badgeSize);
+	badge.AddIcon(hForward);
+
+	int first = images.GetImageCount();
+	images.AddIcon(hLink ? hLink : hBlank);	// OverlayRepeated
+	for (int base : { 1, 0 }) {				// OverlayForwarded, OverlayForwardedRepeated
+		CImageList merged(::ImageList_Merge(bases, base, badge, 0, 0, 0));
+		auto hIcon = merged.GetIcon(0);
+		images.AddIcon(hIcon);
+		::DestroyIcon(hIcon);
+		merged.Destroy();
+	}
+	for (int i = 0; i < OverlayCount; i++)
+		images.SetOverlayImage(first + i, OverlayRepeated + i);
+
+	::DestroyIcon(hForward);
+	::DestroyIcon(hBlank);
+	if (hLink)
+		::DestroyIcon(hLink);
+	badge.Destroy();
+	bases.Destroy();
 }
 
 std::optional<WORD> CView::ImportOrdinal(libpe::PEImportFunction const& func, bool is64) {
@@ -254,7 +307,8 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		switch (tag) {
 			case ColumnType::Name: return func.FuncName.c_str();
 			case ColumnType::Hint:
-				return ImportOrdinal(func, mod->ImporterIs64) ? L"" : std::to_wstring(func.ImpByName.Hint).c_str();
+				// a forwarded function comes from an export's forwarder string, which has no hint
+				return ImportOrdinal(func, mod->ImporterIs64) || mod->Forwarded ? L"" : std::to_wstring(func.ImpByName.Hint).c_str();
 			case ColumnType::Ordinal:
 				if (auto ordinal = ImportOrdinal(func, mod->ImporterIs64))
 					return std::to_wstring(*ordinal).c_str();
@@ -349,6 +403,8 @@ bool CView::OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt) {
 	CMenu menu;
 	menu.CreatePopupMenu();
 	menu.AppendMenu(MF_STRING, ID_TREE_LOCATEMODULE, L"&Locate in Module List");
+	if (OriginalNode(hItem))
+		menu.AppendMenu(MF_STRING, ID_TREE_GOTOORIGINAL, L"&Go to Original");
 	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING, ID_EDIT_COPY, L"&Copy");
 	Frame()->InitMenu(menu);
@@ -424,6 +480,35 @@ LRESULT CView::OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl
 	return 0;
 }
 
+HTREEITEM CView::OriginalNode(HTREEITEM hItem) const {
+	auto it = m_TreeItems.find(hItem);
+	auto module = it == m_TreeItems.end() ? nullptr : it->second->Module;
+	// only worth going to if there's something there this node doesn't show: the module's own imports
+	// (a node's forwarded modules are its own, as they depend on what it imports)
+	return module && module->HasDependencies && module->TreeItem != hItem ? module->TreeItem : nullptr;
+}
+
+LRESULT CView::OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto hOriginal = OriginalNode(m_Tree.GetSelectedItem());
+	if (!hOriginal) {
+		::MessageBeep((UINT)-1);
+		return 0;
+	}
+	m_Tree.SelectItem(hOriginal);
+	m_Tree.EnsureVisible(hOriginal);
+	m_Tree.SetFocus();
+	return 0;
+}
+
+void CView::MarkRepeatedNodes() {
+	for (auto& [hItem, node] : m_TreeItems) {
+		bool repeated = OriginalNode(hItem) != nullptr;
+		int overlay = node->Forwarded ? (repeated ? OverlayForwardedRepeated : OverlayForwarded) : (repeated ? OverlayRepeated : 0);
+		if (overlay)
+			m_Tree.SetItemState(hItem, INDEXTOOVERLAYMASK(overlay), TVIS_OVERLAYMASK);
+	}
+}
+
 void CView::CopySelected() const {
 	auto focus = ::GetFocus();
 	CString text;
@@ -475,7 +560,7 @@ void CView::DoSort(SortInfo const* si) {
 		auto is64 = mod->ImporterIs64;
 		// imports by name have no ordinal, imports by ordinal have no hint: sort the missing value first
 		auto ordinal = [&](auto& f) { auto o = ImportOrdinal(f, is64); return o ? (int)*o : -1; };
-		auto hint = [&](auto& f) { return ImportOrdinal(f, is64) ? -1 : (int)f.ImpByName.Hint; };
+		auto hint = [&](auto& f) { return ImportOrdinal(f, is64) || mod->Forwarded ? -1 : (int)f.ImpByName.Hint; };
 
 		auto compare = [&](auto& f1, auto& f2) {
 			switch (tag) {
@@ -556,6 +641,8 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 
 	auto hItem = m_Tree.InsertItem(m->Name.c_str(), m->Icon, m->Icon, hParent, TVI_LAST);
 	ATLASSERT(hItem);
+	if (newModule)
+		m->TreeItem = hItem;
 
 	// a module's dependencies are expanded under its first node only
 	if (newModule && !path.empty() && m->PE.Open(path)) {
@@ -564,11 +651,14 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 
 		// the loader won't map an image of another architecture, so it brings in no imports
 		if (!mismatch) {
-			if (auto imports = m->PE->GetImport()) {
+			auto imports = m->PE->GetImport();
+			auto delayImports = m->PE->GetDelayImport();
+			m->HasDependencies = (imports && !imports->empty()) || (delayImports && !delayImports->empty());
+			if (imports) {
 				for (auto& lib : *imports)
 					AddImports(hItem, m, lib.ModuleName, lib.ImportFunc, false);
 			}
-			if (auto delayImports = m->PE->GetDelayImport()) {
+			if (delayImports) {
 				bool is64 = m->PE->GetFileInfo()->IsPE64;
 				for (auto& lib : *delayImports) {
 					// libpe keeps each import's name table entry in ImportAddressTable
@@ -594,7 +684,7 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 }
 
 void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
-	std::vector<libpe::PEImportFunction> imports, bool delayLoad) {
+	std::vector<libpe::PEImportFunction> imports, bool delayLoad, int forwardDepth) {
 	std::wstring name = (PCWSTR)CString(moduleName.c_str());
 	auto [hItem, module] = ParsePE(name.c_str(), hParent, -1, importer);
 
@@ -603,6 +693,7 @@ void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string cons
 	node->Module = module;
 	node->ImporterIs64 = importer->PE->GetFileInfo()->IsPE64;
 	node->DelayLoad = delayLoad;
+	node->Forwarded = forwardDepth > 0;
 	if (module->IsApiSet) {
 		node->ApiSetHost = ApiSetHostText(name.c_str(), importer->Name.c_str());
 		node->Target = ApiSetHostModule(name.c_str(), importer->Name.c_str());
@@ -623,7 +714,60 @@ void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string cons
 	if (delayLoad)
 		m_Tree.SetItemState(hItem, TVIS_CUT, TVIS_CUT);
 
+	//
+	// the modules that imports bound to forwarded exports bring in, with those functions as their imports.
+	// The loader maps them along with the module (or on the first call, for delay-loaded imports)
+	//
+	std::vector<std::pair<std::string, std::vector<libpe::PEImportFunction>>> forwards;
+	auto target = node->Target;
+	// a chain of forwarders can't go on forever, but a cycle in broken images could
+	if (target && forwardDepth < 8 && (!target->ForwardedNames.empty() || !target->ForwardedOrdinals.empty())) {
+		bool targetIs64 = target->PE->GetFileInfo()->IsPE64;
+		std::wstring targetBase = target->Name.substr(0, target->Name.find_last_of(L'.'));
+		for (auto& func : node->Imports) {
+			std::string const* forwarder = nullptr;
+			if (auto ordinal = ImportOrdinal(func, node->ImporterIs64)) {
+				if (auto it = target->ForwardedOrdinals.find(*ordinal); it != target->ForwardedOrdinals.end())
+					forwarder = &it->second;
+			}
+			else if (auto it = target->ForwardedNames.find(func.FuncName); it != target->ForwardedNames.end()) {
+				forwarder = &it->second;
+			}
+			if (!forwarder)
+				continue;
+			// "MODULE.Function" or "MODULE.#ordinal"; the module's name may have dots of its own
+			auto dot = forwarder->find_last_of('.');
+			if (dot == std::string::npos || dot == 0 || dot + 1 == forwarder->size())
+				continue;
+			auto moduleBase = forwarder->substr(0, dot);
+			if (_wcsicmp(std::wstring(CString(moduleBase.c_str())).c_str(), targetBase.c_str()) == 0)
+				continue;	// forwards within the module
+			auto forwardedModule = moduleBase.find('.') == std::string::npos ? moduleBase + ".dll" : moduleBase;
+
+			libpe::PEImportFunction forwarded{};
+			auto funcName = forwarder->substr(dot + 1);
+			if (funcName[0] == '#') {
+				auto ordinal = strtoul(funcName.c_str() + 1, nullptr, 10);
+				if (targetIs64)
+					forwarded.unThunk.Thunk64.u1.Ordinal = IMAGE_ORDINAL_FLAG64 | ordinal;
+				else
+					forwarded.unThunk.Thunk32.u1.Ordinal = IMAGE_ORDINAL_FLAG32 | ordinal;
+			}
+			else {
+				forwarded.FuncName = std::move(funcName);
+			}
+			auto pos = std::ranges::find_if(forwards, [&](auto& f) { return _stricmp(f.first.c_str(), forwardedModule.c_str()) == 0; });
+			if (pos == forwards.end()) {
+				forwards.push_back({ forwardedModule, {} });
+				pos = forwards.end() - 1;
+			}
+			pos->second.push_back(std::move(forwarded));
+		}
+	}
+
 	m_TreeItems.insert({ hItem, std::move(node) });
+	for (auto& [name, funcs] : forwards)
+		AddImports(hItem, target, name, std::move(funcs), delayLoad, forwardDepth + 1);
 }
 
 ModuleInfo* CView::ApiSetHostModule(PCWSTR apiSet, PCWSTR importer) {
@@ -658,6 +802,11 @@ void CView::BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const {
 		mi->ExportOrdinals.insert(exp.Ordinal);
 		if (!exp.FuncName.empty())
 			mi->ExportNames.insert(exp.FuncName);
+		if (!exp.ForwarderName.empty()) {
+			mi->ForwardedOrdinals.insert({ exp.Ordinal, exp.ForwarderName });
+			if (!exp.FuncName.empty())
+				mi->ForwardedNames.insert({ exp.FuncName, exp.ForwarderName });
+		}
 	}
 }
 

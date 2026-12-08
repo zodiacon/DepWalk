@@ -20,6 +20,7 @@
 #define IDI_ICON1                       214
 #define IDI_SYSFILE                     214
 #define IDI_CHECK                       215
+#define IDI_FORWARD                     216
 #define IDC_VERSION                     1000
 #define IDC_COPYRIGHT                   1001
 #define IDC_SYSLINK                     1002
@@ -34,13 +35,14 @@
 #define ID_MODULE_LOCATEINMODULELIST    32781
 #define ID_OPTIONS_FONT                 32782
 #define ID_OPTIONS_RESETFONT            32783
+#define ID_TREE_GOTOORIGINAL            32784
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        216
-#define _APS_NEXT_COMMAND_VALUE         32784
+#define _APS_NEXT_RESOURCE_VALUE        217
+#define _APS_NEXT_COMMAND_VALUE         32785
 #define _APS_NEXT_CONTROL_VALUE         1003
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
