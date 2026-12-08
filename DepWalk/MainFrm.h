@@ -10,6 +10,8 @@
 #include <WTLHelper.h>
 #include <DpiHelper.h>
 
+class CView;
+
 class CMainFrame :
 	public CFrameWindowImpl<CMainFrame>,
 	public CAutoUpdateUI<CMainFrame>,
@@ -28,6 +30,7 @@ public:
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_VIEW_TOOLBAR, OnViewToolBar)
@@ -63,6 +66,7 @@ private:
 	void UpdateRecentFilesMenu();
 	// the active tab's file and counts, in panes sized to fit them
 	void UpdateStatusBar();
+	CView* ActiveView() const;
 	void ApplyFont(LOGFONT const& lf);
 	void UpdateToolBarBand();
 	void UpdateTabImages();

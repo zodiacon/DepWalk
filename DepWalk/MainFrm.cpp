@@ -13,6 +13,14 @@ static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ ID_FILE_OPEN, IDI_OPEN },
 	{ 0 },
 	{ ID_EDIT_COPY, IDI_COPY },
+	{ 0 },
+	{ ID_MODULE_PREVIOUSPROBLEM, IDI_PREV },
+	{ ID_MODULE_NEXTPROBLEM, IDI_NEXT },
+	{ 0 },
+	{ ID_TREE_GOTOORIGINAL, IDI_GOTO },
+	{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
+	{ 0 },
+	{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
 };
 
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
@@ -22,7 +30,20 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
 	return m_view.PreTranslateMessage(pMsg);
 }
 
+CView* CMainFrame::ActiveView() const {
+	int page = m_view.GetActivePage();
+	return page < 0 ? nullptr : (CView*)m_view.GetPageData(page);
+}
+
 BOOL CMainFrame::OnIdle() {
+	// the active view's commands, for the tool bar now and the menus when they open
+	auto view = ActiveView();
+	bool problems = view && view->HasProblems();
+	UIEnable(ID_MODULE_NEXTPROBLEM, problems);
+	UIEnable(ID_MODULE_PREVIOUSPROBLEM, problems);
+	UIEnable(ID_TREE_GOTOORIGINAL, view && view->CanGoToOriginal());
+	UIEnable(ID_TREE_LOCATEMODULE, view && view->CanLocateModule());
+	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
 	UIUpdateToolBar();
 	return FALSE;
 }
@@ -177,6 +198,11 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_FILE_SAVE, IDI_SAVE },
 		{ ID_WINDOW_CLOSE, IDI_WIN_CLOSE },
 		{ ID_WINDOW_CLOSE_ALL, IDI_WIN_CLOSEALL },
+		{ ID_MODULE_NEXTPROBLEM, IDI_NEXT },
+		{ ID_MODULE_PREVIOUSPROBLEM, IDI_PREV },
+		{ ID_TREE_GOTOORIGINAL, IDI_GOTO },
+		{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
+		{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)

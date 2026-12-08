@@ -21,6 +21,11 @@
 #define IDI_SYSFILE                     214
 #define IDI_CHECK                       215
 #define IDI_FORWARD                     216
+#define IDI_NEXT                        217
+#define IDI_PREV                        218
+#define IDI_LOCATE                      219
+#define IDI_GOTO                        220
+#define IDI_COLLAPSE                    221
 #define IDC_VERSION                     1000
 #define IDC_COPYRIGHT                   1001
 #define IDC_SYSLINK                     1002
@@ -38,13 +43,14 @@
 #define ID_TREE_GOTOORIGINAL            32784
 #define ID_MODULE_NEXTPROBLEM           32785
 #define ID_MODULE_PREVIOUSPROBLEM       32786
+#define ID_TREE_COLLAPSEALL             32787
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        217
-#define _APS_NEXT_COMMAND_VALUE         32787
+#define _APS_NEXT_RESOURCE_VALUE        222
+#define _APS_NEXT_COMMAND_VALUE         32788
 #define _APS_NEXT_CONTROL_VALUE         1003
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

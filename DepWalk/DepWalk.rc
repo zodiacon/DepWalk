@@ -77,6 +77,7 @@ BEGIN
     BEGIN
         MENUITEM "&Locate in Module List",      ID_TREE_LOCATEMODULE
         MENUITEM "&Go to Original",             ID_TREE_GOTOORIGINAL
+        MENUITEM "&Collapse All",               ID_TREE_COLLAPSEALL
         MENUITEM SEPARATOR
         MENUITEM "&Next Problem\tF8",           ID_MODULE_NEXTPROBLEM
         MENUITEM "&Previous Problem\tShift+F8", ID_MODULE_PREVIOUSPROBLEM
@@ -144,6 +145,16 @@ IDI_SYSFILE             ICON                    "res\\sysfile.ico"
 IDI_CHECK               ICON                    "res\\check.ico"
 
 IDI_FORWARD             ICON                    "res\\forward.ico"
+
+IDI_NEXT                ICON                    "res\\Next.ico"
+
+IDI_PREV                ICON                    "res\\prev.ico"
+
+IDI_LOCATE              ICON                    "res\\Locate.ico"
+
+IDI_GOTO                ICON                    "res\\goto.ico"
+
+IDI_COLLAPSE            ICON                    "res\\Collapse.ico"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -268,6 +279,15 @@ END
 STRINGTABLE
 BEGIN
     IDR_MAINFRAME           "DepWalk"
+END
+
+STRINGTABLE
+BEGIN
+    ID_TREE_LOCATEMODULE    "Show the selected node's module in the module list\nLocate in Module List"
+    ID_TREE_GOTOORIGINAL    "Select the node where this module's imports are shown\nGo to Original"
+    ID_MODULE_NEXTPROBLEM   "Select the next missing module or module with missing imports\nNext Problem (F8)"
+    ID_MODULE_PREVIOUSPROBLEM "Select the previous missing module or module with missing imports\nPrevious Problem (Shift+F8)"
+    ID_TREE_COLLAPSEALL     "Collapse the dependency tree to the opened file's imports\nCollapse All"
 END
 
 STRINGTABLE

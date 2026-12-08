@@ -408,6 +408,7 @@ bool CView::OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt) {
 	menu.AppendMenu(MF_STRING, ID_TREE_LOCATEMODULE, L"&Locate in Module List");
 	if (OriginalNode(hItem))
 		menu.AppendMenu(MF_STRING, ID_TREE_GOTOORIGINAL, L"&Go to Original");
+	menu.AppendMenu(MF_STRING, ID_TREE_COLLAPSEALL, L"Collapse &All");
 	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING, ID_EDIT_COPY, L"&Copy");
 	Frame()->InitMenu(menu);
@@ -507,6 +508,20 @@ CView::Summary const& CView::GetSummary() const {
 	return m_Summary;
 }
 
+bool CView::CanGoToOriginal() const {
+	return OriginalNode(m_Tree.GetSelectedItem()) != nullptr;
+}
+
+bool CView::CanLocateModule() const {
+	auto node = SelectedNode();
+	return node && node->Module;
+}
+
+bool CView::HasProblems() const {
+	// IsProblemNode's two kinds: modules with the missing icon, and nodes with missing imports
+	return m_Summary.Missing > 0 || m_Summary.UnresolvedFunctions > 0;
+}
+
 void CView::BuildSummary() {
 	for (auto& m : m_Modules) {
 		if (m->IsApiSet)
@@ -585,6 +600,26 @@ LRESULT CView::OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, B
 		}
 	}
 	::MessageBeep((UINT)-1);
+	return 0;
+}
+
+LRESULT CView::OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto hRoot = m_Tree.GetRootItem();
+	if (!hRoot)
+		return 0;
+	// a node hidden by collapsing its parent stays expanded, and shows so when the parent is expanded again:
+	// every expanded node goes, the deepest first, but the root, whose imports stay in view
+	std::vector<HTREEITEM> expanded;
+	for (auto hItem = NextItem(hRoot); hItem; hItem = NextItem(hItem))
+		if (m_Tree.GetItemState(hItem, TVIS_EXPANDED) & TVIS_EXPANDED)
+			expanded.push_back(hItem);
+	m_Tree.SetRedraw(FALSE);
+	for (auto it = expanded.rbegin(); it != expanded.rend(); ++it)
+		m_Tree.Expand(*it, TVE_COLLAPSE);
+	m_Tree.Expand(hRoot, TVE_EXPAND);
+	m_Tree.SetRedraw(TRUE);
+	// the selection moves to the collapsed node that held it
+	m_Tree.EnsureVisible(m_Tree.GetSelectedItem());
 	return 0;
 }
 

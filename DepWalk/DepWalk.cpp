@@ -28,7 +28,8 @@ int Run(LPCTSTR /*lpstrCmdLine*/ = NULL, int nCmdShow = SW_SHOWDEFAULT) {
 	int argc;
 	if (auto argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc)) {
 		for (int i = 1; i < argc; i++)
-			wndMain.OpenFile(argv[i]);
+			if (*argv[i])	// "" opens nothing
+				wndMain.OpenFile(argv[i]);
 		::LocalFree(argv);
 	}
 

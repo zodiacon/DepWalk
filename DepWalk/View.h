@@ -75,6 +75,10 @@ public:
 		int UnresolvedFunctions{ 0 };	// imports their target module doesn't export, counted per importing node
 	};
 	Summary const& GetSummary() const;
+	// whether the commands for the selected node, and problem navigation, apply
+	bool CanGoToOriginal() const;
+	bool CanLocateModule() const;
+	bool HasProblems() const;
 	CString GetColumnText(HWND h, int row, int col) const;
 	int GetRowImage(HWND h, int row, int col) const;
 	void OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew);
@@ -106,6 +110,7 @@ protected:
 		MESSAGE_HANDLER(WM_UPDATE_DPI, OnUpdateDpi)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
+		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnCollapseAll)
 		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
@@ -156,6 +161,7 @@ private:
 	LRESULT OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
