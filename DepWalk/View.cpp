@@ -506,7 +506,7 @@ void CView::DoSort(SortInfo const* si) {
 	}
 }
 
-std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent, int icon) {
+std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent, int icon, ModuleInfo const* importer) {
 	auto apiSet = _wcsnicmp(name, L"api-ms-", 7) == 0 || _wcsnicmp(name, L"ext-ms-", 7) == 0;
 	auto fullpath = !apiSet && wcschr(name, L'\\') != nullptr;
 
@@ -515,7 +515,8 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 	if (fullpath)
 		path = name;
 	else if (!apiSet) {
-		if (auto result = m_Resolver->Resolve(name)) {
+		// side-by-side redirection depends on the importer: a DLL may have a manifest of its own
+		if (auto result = m_Resolver->Resolve(name, importer ? importer->FullPath : std::wstring())) {
 			path = std::move(result->Path);
 			mismatch = result->MachineMismatch;
 		}
@@ -595,7 +596,7 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
 	std::vector<libpe::PEImportFunction> imports, bool delayLoad) {
 	std::wstring name = (PCWSTR)CString(moduleName.c_str());
-	auto [hItem, module] = ParsePE(name.c_str(), hParent);
+	auto [hItem, module] = ParsePE(name.c_str(), hParent, -1, importer);
 
 	auto node = std::make_unique<ModuleTreeInfo>();
 	node->Imports = std::move(imports);

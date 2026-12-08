@@ -103,7 +103,7 @@ private:
 		Hint, Ordinal, UndecoratedName, ForwardedName, RVA, NameRVA,
 	};
 
-	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1);
+	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1, ModuleInfo const* importer = nullptr);
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
 	void ApplyFont();
 	void CreateImageLists();

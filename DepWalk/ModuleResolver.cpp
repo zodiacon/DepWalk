@@ -151,6 +151,241 @@ ModuleResolver::ModuleResolver(std::wstring_view imagePath, WORD machine, bool k
 			m_PathDirs.push_back(std::move(dir));
 		}
 	}
+
+	//
+	// the process's activation context: the image's embedded manifest (an EXE's resource 1; a DLL has none
+	// there) wins over an external one, as since Windows Server 2003
+	//
+	if (!kernelMode) {
+		m_ImagePath = imagePath;
+		WCHAR self[MAX_PATH];
+		auto selfMachine = ::GetModuleFileName(nullptr, self, _countof(self)) ? ReadMachine(self) : std::nullopt;
+		m_NativeContexts = selfMachine == machine;
+		m_ProcessContext = CreateContext(m_ImagePath, 1);
+		if (m_ProcessContext.IsEmpty())
+			m_ProcessContext = CreateContext(m_ImagePath + L".manifest", 0);
+	}
+}
+
+ModuleResolver::~ModuleResolver() {
+	if (m_ProcessContext.Handle != INVALID_HANDLE_VALUE)
+		::ReleaseActCtx(m_ProcessContext.Handle);
+	for (auto& [path, context] : m_DllContexts)
+		if (context.Handle != INVALID_HANDLE_VALUE)
+			::ReleaseActCtx(context.Handle);
+}
+
+//
+// an activation context from a manifest: a resource of a PE file (resourceId), or a manifest file (0).
+// Private assemblies are probed for in the file's directory
+//
+ModuleResolver::SxsContext ModuleResolver::CreateContext(std::wstring const& path, UINT resourceId) const {
+	SxsContext context;
+	if (!resourceId && !FileExists(path))
+		return context;
+
+	if (!m_NativeContexts) {
+		for (auto& ref : ParseDependencies(ReadManifest(path, resourceId)))
+			if (auto dir = FindAssembly(ref))
+				context.AssemblyDirs.push_back(std::move(*dir));
+		return context;
+	}
+
+	auto dir = path.substr(0, path.find_last_of(L"\\/"));
+	ACTCTX ctx{ sizeof(ctx) };
+	ctx.dwFlags = ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID;
+	ctx.lpSource = path.c_str();
+	ctx.lpAssemblyDirectory = dir.c_str();
+	if (resourceId) {
+		ctx.dwFlags |= ACTCTX_FLAG_RESOURCE_NAME_VALID;
+		ctx.lpResourceName = MAKEINTRESOURCE(resourceId);
+	}
+	context.Handle = ::CreateActCtx(&ctx);
+	return context;
+}
+
+ModuleResolver::SxsContext const& ModuleResolver::DllContext(std::wstring const& dllPath) const {
+	if (auto it = m_DllContexts.find(dllPath); it != m_DllContexts.end())
+		return it->second;
+	// resource 2 (ISOLATIONAWARE_MANIFEST_RESOURCE_ID) is the one the loader uses for a DLL's static imports
+	return m_DllContexts.insert({ dllPath, CreateContext(dllPath, 2) }).first->second;
+}
+
+//
+// the file a context redirects name to. In a context made by Windows the lookup goes through the context
+// activated on this thread, then DepWalk's own process context: only a hit in the context asked about counts
+//
+std::optional<std::wstring> ModuleResolver::FindRedirection(SxsContext const& context, std::wstring const& name) const {
+	if (context.Handle == INVALID_HANDLE_VALUE) {
+		for (auto& dir : context.AssemblyDirs)
+			if (auto path = dir + L"\\" + name; FileExists(path))
+				return path;
+		return std::nullopt;
+	}
+
+	auto hContext = context.Handle;
+	std::pair key{ hContext, name };
+	std::transform(key.second.begin(), key.second.end(), key.second.begin(), ::towlower);
+	if (auto it = m_Redirections.find(key); it != m_Redirections.end())
+		return it->second;
+
+	std::optional<std::wstring> path;
+	ULONG_PTR cookie;
+	if (::ActivateActCtx(hContext, &cookie)) {
+		ACTCTX_SECTION_KEYED_DATA data{ sizeof(data) };
+		auto found = ::FindActCtxSectionString(FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX, nullptr,
+			ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION, name.c_str(), &data);
+		::DeactivateActCtx(0, cookie);
+		if (found) {
+			if (data.hActCtx == hContext) {
+				// the assembly's folder: under WinSxS for a shared assembly, the manifest's for a private one
+				DWORD index = data.ulAssemblyRosterIndex;
+				SIZE_T size = 0;
+				::QueryActCtxW(0, hContext, &index, AssemblyDetailedInformationInActivationContext, nullptr, 0, &size);
+				std::vector<BYTE> buffer(size);
+				auto info = reinterpret_cast<ACTIVATION_CONTEXT_ASSEMBLY_DETAILED_INFORMATION*>(buffer.data());
+				if (size && ::QueryActCtxW(0, hContext, &index, AssemblyDetailedInformationInActivationContext, info, size, nullptr)) {
+					std::wstring candidate;
+					if (info->lpAssemblyDirectoryName && *info->lpAssemblyDirectoryName)
+						candidate = m_WindowsDir + L"\\WinSxS\\" + info->lpAssemblyDirectoryName + L"\\" + name;
+					if ((candidate.empty() || !FileExists(candidate)) && info->lpAssemblyManifestPath) {
+						std::wstring manifest(info->lpAssemblyManifestPath);
+						candidate = manifest.substr(0, manifest.find_last_of(L"\\/")) + L"\\" + name;
+					}
+					if (FileExists(candidate))
+						path = candidate;
+				}
+			}
+			::ReleaseActCtx(data.hActCtx);
+		}
+	}
+	m_Redirections.insert({ std::move(key), path });
+	return path;
+}
+
+// the manifest's text: a resource of a PE file (resourceId), or a manifest file (0); empty if there's none
+std::string ModuleResolver::ReadManifest(std::wstring const& path, UINT resourceId) {
+	std::string text;
+	if (resourceId) {
+		auto hModule = ::LoadLibraryEx(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+		if (!hModule)
+			return text;
+		if (auto hRes = ::FindResource(hModule, MAKEINTRESOURCE(resourceId), RT_MANIFEST))
+			if (auto hData = ::LoadResource(hModule, hRes))
+				text.assign((char const*)::LockResource(hData), ::SizeofResource(hModule, hRes));
+		::FreeLibrary(hModule);
+	}
+	else {
+		auto hFile = ::CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return text;
+		LARGE_INTEGER size;
+		if (::GetFileSizeEx(hFile, &size) && size.QuadPart < (1 << 20)) {
+			text.resize((size_t)size.QuadPart);
+			DWORD bytes;
+			if (!::ReadFile(hFile, text.data(), (DWORD)text.size(), &bytes, nullptr))
+				bytes = 0;
+			text.resize(bytes);
+		}
+		::CloseHandle(hFile);
+	}
+	// a UTF-16 manifest: the markup is ASCII, so dropping the high bytes keeps what's parsed
+	if (text.size() >= 2 && (BYTE)text[0] == 0xFF && (BYTE)text[1] == 0xFE) {
+		std::string narrow;
+		for (size_t i = 2; i + 1 < text.size(); i += 2)
+			narrow += text[i];
+		text = std::move(narrow);
+	}
+	return text;
+}
+
+//
+// the identities of a manifest's <dependentAssembly> elements (with or without a namespace prefix)
+//
+std::vector<ModuleResolver::AssemblyRef> ModuleResolver::ParseDependencies(std::string const& manifest) {
+	auto attribute = [](std::string const& element, char const* name) {
+		std::string key = std::string(name) + "=";
+		for (size_t pos = 0; (pos = element.find(key, pos)) != std::string::npos; pos += key.size()) {
+			if (pos == 0 || !isspace((unsigned char)element[pos - 1]) || pos + key.size() >= element.size())
+				continue;
+			char quote = element[pos + key.size()];
+			auto start = pos + key.size() + 1;
+			auto end = element.find(quote, start);
+			if ((quote == '"' || quote == '\'') && end != std::string::npos)
+				return element.substr(start, end - start);
+		}
+		return std::string();
+	};
+
+	std::vector<AssemblyRef> refs;
+	for (size_t pos = 0; (pos = manifest.find("dependentAssembly", pos)) != std::string::npos; pos++) {
+		// an opening tag, not </dependentAssembly>
+		auto lt = manifest.rfind('<', pos);
+		if (lt == std::string::npos || manifest[lt + 1] == '/')
+			continue;
+		auto id = manifest.find("assemblyIdentity", pos);
+		auto end = id == std::string::npos ? id : manifest.find('>', id);
+		if (end == std::string::npos)
+			break;
+		auto element = manifest.substr(id, end - id);
+		AssemblyRef ref{ attribute(element, "name"), attribute(element, "version"),
+			attribute(element, "publicKeyToken"), attribute(element, "processorArchitecture") };
+		if (!ref.Name.empty() && !ref.PublicKeyToken.empty())
+			refs.push_back(std::move(ref));
+		pos = end;
+	}
+	return refs;
+}
+
+//
+// a shared assembly's folder in WinSxS: <arch>_<name>_<token>_<version>_<culture>_<hash>
+//
+std::optional<std::wstring> ModuleResolver::FindAssembly(AssemblyRef const& ref) const {
+	auto lower = [](std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](char c) { return (char)tolower((unsigned char)c); });
+		return std::wstring(s.begin(), s.end());
+	};
+	auto parseVersion = [](std::wstring const& text) {
+		std::array<int, 4> v{};
+		swscanf_s(text.c_str(), L"%d.%d.%d.%d", &v[0], &v[1], &v[2], &v[3]);
+		return v;
+	};
+
+	std::wstring arch = lower(ref.Architecture);
+	if (arch.empty() || arch == L"*") {
+		switch (m_Machine) {
+			case IMAGE_FILE_MACHINE_I386: arch = L"x86"; break;
+			case IMAGE_FILE_MACHINE_AMD64: arch = L"amd64"; break;
+			case IMAGE_FILE_MACHINE_ARM64: arch = L"arm64"; break;
+			case IMAGE_FILE_MACHINE_ARMNT: arch = L"arm"; break;
+			default: return std::nullopt;
+		}
+	}
+	auto prefix = arch + L"_" + lower(ref.Name) + L"_" + lower(ref.PublicKeyToken) + L"_";
+	auto requested = parseVersion(std::wstring(ref.Version.begin(), ref.Version.end()));
+
+	auto sxs = m_WindowsDir + L"\\WinSxS\\";
+	WIN32_FIND_DATA fd;
+	auto hFind = ::FindFirstFileEx((sxs + prefix + L"*").c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, 0);
+	if (hFind == INVALID_HANDLE_VALUE)
+		return std::nullopt;
+
+	std::optional<std::wstring> best;
+	std::array<int, 4> bestVersion{};
+	do {
+		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+			continue;
+		std::wstring dir(fd.cFileName);
+		auto version = parseVersion(dir.substr(prefix.size(), dir.find(L'_', prefix.size()) - prefix.size()));
+		if (version[0] != requested[0] || version[1] != requested[1])
+			continue;
+		if (!best || version > bestVersion) {
+			best = sxs + dir;
+			bestVersion = version;
+		}
+	} while (::FindNextFile(hFind, &fd));
+	::FindClose(hFind);
+	return best;
 }
 
 WORD ModuleResolver::Machine() const {
@@ -161,7 +396,23 @@ std::wstring const& ModuleResolver::SystemDirectory() const {
 	return m_SystemDir;
 }
 
-std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view name) const {
+std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view name, std::wstring const& importer) const {
+	//
+	// side-by-side first: the importer's own manifest (a DLL's), then the process's. The search below doesn't
+	// depend on the importer, so it's cached by name alone
+	//
+	if (!m_KernelMode) {
+		std::wstring file(name);
+		bool fromImage = importer.empty() || _wcsicmp(importer.c_str(), m_ImagePath.c_str()) == 0;
+		// a DLL opened by itself has no process manifest: its own is the one its imports use
+		auto const& dllContext = fromImage ? (m_ProcessContext.IsEmpty() ? DllContext(m_ImagePath) : m_ProcessContext) : DllContext(importer);
+		if (auto path = FindRedirection(dllContext, file))
+			return Result{ *path, false, true };
+		if (&dllContext != &m_ProcessContext)
+			if (auto path = FindRedirection(m_ProcessContext, file))
+				return Result{ *path, false, true };
+	}
+
 	std::wstring key(name);
 	if (auto it = m_Cache.find(key); it != m_Cache.end())
 		return it->second;
