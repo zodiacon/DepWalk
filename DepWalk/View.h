@@ -8,6 +8,7 @@
 #include <DpiHelper.h>
 #include <PEFile.h>
 #include "ModuleResolver.h"
+#include "FileDetails.h"
 #include <unordered_set>
 #include <functional>
 
@@ -35,8 +36,13 @@ struct ModuleInfo {
 	ULONG64 GetImageBase() const;
 	WORD GetArch() const;
 	WORD GetSubsystem() const;
+	// read on first use (empty for API sets and modules that weren't found)
+	VersionDetails const& GetVersion() const;
+	SignatureDetails const& GetSignature() const;
 
 private:
+	mutable std::optional<VersionDetails> m_Version;
+	mutable std::optional<SignatureDetails> m_Signature;
 	mutable CString m_FileTimeAsString;
 	mutable CString m_LinkTimeAsString;
 	mutable ULONG64 m_ImageBase{ 0 };
@@ -85,11 +91,14 @@ public:
 	void SetFilter(std::wstring const& text);
 	// selects the next (or previous) tree node whose module's name contains text; false if there's none
 	bool FindInTree(std::wstring const& text, bool next);
+	// writes a text report (summary, problems, the tree and the modules) or the module list as CSV, in UTF-8
+	bool SaveReport(PCWSTR path, bool csv) const;
 	CString GetColumnText(HWND h, int row, int col) const;
 	int GetRowImage(HWND h, int row, int col) const;
 	void OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew);
 	bool OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt);
 	bool OnRightClickList(HWND list, int row, int col, POINT const& pt) const;
+	bool OnDoubleClickList(HWND list, int row, int col, POINT const& pt);
 	void DoSort(SortInfo const* si);
 	void CopySelected() const;
 
@@ -117,6 +126,7 @@ protected:
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnCollapseAll)
+		COMMAND_ID_HANDLER(ID_MODULE_LOCATEINTREE, OnLocateInTree)
 		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
@@ -134,7 +144,26 @@ private:
 	enum class ColumnType {
 		Name, Path, FileTime, LinkTime, FileSize, LinkChecksum, Arch, Subsystem, ImageBase, OSVersion, ApiSetHost,
 		Hint, Ordinal, UndecoratedName, ForwardedName, RVA, NameRVA,
+		FileVersion, ProductVersion, Company, Description, Signer,
 	};
+	// the module list's columns, which the CSV report has too
+	struct ModuleColumn {
+		PCWSTR Name;
+		int Format;
+		int Width;
+		ColumnType Tag;
+	};
+	static const ModuleColumn s_ModuleColumns[];
+	static CString ModuleColumnText(ModuleInfo const& mi, ColumnType tag);
+	// a node's line in the text report: its name and what's special about it
+	std::wstring NodeReportText(HTREEITEM hItem) const;
+	// "root > ... > node"
+	std::wstring NodePath(HTREEITEM hItem) const;
+	void WriteTreeReport(std::wstring& out, HTREEITEM hItem, int depth) const;
+	std::wstring TextReport() const;
+	std::wstring CsvReport() const;
+	// selects the tree node a module's imports are shown under; row is in the module list
+	bool LocateInTree(int row);
 
 	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1, ModuleInfo const* importer = nullptr);
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
@@ -172,6 +201,7 @@ private:
 	LRESULT OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnLocateInTree(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

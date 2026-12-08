@@ -13,6 +13,23 @@
 
 #pragma comment(lib, "dbghelp")
 
+const CView::ModuleColumn CView::s_ModuleColumns[] = {
+	{ L"Module Name", LVCFMT_LEFT, 280, ColumnType::Name },
+	{ L"Full Path", LVCFMT_LEFT, 350, ColumnType::Path },
+	{ L"Implementation DLL", LVCFMT_LEFT, 150, ColumnType::ApiSetHost },
+	{ L"File Version", LVCFMT_LEFT, 120, ColumnType::FileVersion },
+	{ L"Product Version", LVCFMT_LEFT, 120, ColumnType::ProductVersion },
+	{ L"Company", LVCFMT_LEFT, 170, ColumnType::Company },
+	{ L"Description", LVCFMT_LEFT, 220, ColumnType::Description },
+	{ L"Signer", LVCFMT_LEFT, 170, ColumnType::Signer },
+	{ L"File Size", LVCFMT_RIGHT, 100, ColumnType::FileSize },
+	{ L"File Time", LVCFMT_LEFT, 150, ColumnType::FileTime },
+	{ L"Link Time Stamp", LVCFMT_LEFT, 100, ColumnType::LinkTime },
+	{ L"Arch", LVCFMT_LEFT, 60, ColumnType::Arch },
+	{ L"Image Base", LVCFMT_RIGHT, 100, ColumnType::ImageBase },
+	{ L"Subsystem", LVCFMT_LEFT, 70, ColumnType::Subsystem },
+};
+
 static std::wstring ApiSetHostText(PCWSTR apiSet, PCWSTR importer = nullptr) {
 	if (!IsApiSetSchemaSupported())
 		return L"(unsupported)";
@@ -344,31 +361,40 @@ bool CView::FindInTree(std::wstring const& text, bool next) {
 		}, next, false);
 }
 
+CString CView::ModuleColumnText(ModuleInfo const& mi, ColumnType tag) {
+	switch (tag) {
+		case ColumnType::Name: return mi.Name.c_str();
+		case ColumnType::Path: return mi.FullPath.c_str();
+		case ColumnType::ApiSetHost: return mi.ApiSetHost.c_str();
+		case ColumnType::FileSize:
+			if (!mi.IsApiSet && mi.PE->IsLoaded()) {
+				WCHAR text[64];
+				::StrFormatByteSize(mi.PE.GetFileSize(), text, _countof(text));
+				return text;
+			}
+			break;
+		case ColumnType::FileTime:
+			return mi.FullPath.empty() ? L"" : (PCWSTR)mi.GetFileTime();
+		case ColumnType::LinkTime: return mi.GetLinkTimeText();
+		case ColumnType::ImageBase: return mi.GetImageBase() == 0 ? L"" : std::format(L"0x{:X}", mi.GetImageBase()).c_str();
+		case ColumnType::Arch: return MachineTypeToString(mi.GetArch());
+		case ColumnType::Subsystem: return SubsystemToString(mi.GetSubsystem());
+		case ColumnType::FileVersion: return VersionDetails::VersionText(mi.GetVersion().FileVersion).c_str();
+		case ColumnType::ProductVersion: return VersionDetails::VersionText(mi.GetVersion().ProductVersion).c_str();
+		case ColumnType::Company: return mi.GetVersion().Company.c_str();
+		case ColumnType::Description: return mi.GetVersion().Description.c_str();
+		case ColumnType::Signer:
+			return mi.FullPath.empty() || mi.IsApiSet ? L"" : mi.GetSignature().Text().c_str();
+	}
+	return CString();
+}
+
 CString CView::GetColumnText(HWND h, int row, int col) const {
 	auto tag = GetColumnManager(h)->GetColumnTag<ColumnType>(col);
 	if (h == m_ModuleList) {
 		if (row >= (int)m_ModuleRows.size())
 			return CString();
-		auto& mi = m_Modules[m_ModuleRows[row]];
-		switch (tag) {
-			case ColumnType::Name: return mi->Name.c_str();
-			case ColumnType::Path: return mi->FullPath.c_str();
-			case ColumnType::ApiSetHost: return mi->ApiSetHost.c_str();
-			case ColumnType::FileSize:
-				if (!mi->IsApiSet && mi->PE->IsLoaded()) {
-					WCHAR text[64];
-					::StrFormatByteSize(mi->PE.GetFileSize(), text, _countof(text));
-					return text;
-				}
-				break;
-			case ColumnType::FileTime:
-				return mi->FullPath.empty() ? L"" : (PCWSTR)mi->GetFileTime();
-			case ColumnType::LinkTime: return mi->GetLinkTimeText();
-			case ColumnType::ImageBase: return mi->GetImageBase() == 0 ? L"" : std::format(L"0x{:X}", mi->GetImageBase()).c_str();
-			case ColumnType::Arch: return MachineTypeToString(mi->GetArch());
-			case ColumnType::Subsystem: return SubsystemToString(mi->GetSubsystem());
-
-		}
+		return ModuleColumnText(*m_Modules[m_ModuleRows[row]], tag);
 	}
 	else if (h == m_ExportsList) {
 		if (row >= (int)m_ExportRows.size())
@@ -508,10 +534,41 @@ bool CView::OnRightClickList(HWND list, int row, int col, POINT const& pt) const
 
 	CMenu menu;
 	menu.CreatePopupMenu();
+	if (list == m_ModuleList) {
+		menu.AppendMenu(MF_STRING, ID_MODULE_LOCATEINTREE, L"Locate in &Tree\tDouble-click");
+		menu.AppendMenu(MF_SEPARATOR);
+	}
 	menu.AppendMenu(MF_STRING, ID_EDIT_COPY, L"&Copy");
 	Frame()->InitMenu(menu);
 	menu.TrackPopupMenu(TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, m_hWnd);
 
+	return true;
+}
+
+bool CView::OnDoubleClickList(HWND list, int row, int /*col*/, POINT const& /*pt*/) {
+	if (list != m_ModuleList || row < 0)
+		return false;
+	if (!LocateInTree(row))
+		::MessageBeep((UINT)-1);
+	return true;
+}
+
+LRESULT CView::OnLocateInTree(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	int row = m_ModuleList.GetSelectedIndex();
+	if (row < 0 || !LocateInTree(row))
+		::MessageBeep((UINT)-1);
+	return 0;
+}
+
+bool CView::LocateInTree(int row) {
+	if (row >= (int)m_ModuleRows.size())
+		return false;
+	auto hItem = m_Modules[m_ModuleRows[row]]->TreeItem;
+	if (!hItem)
+		return false;
+	m_Tree.SelectItem(hItem);
+	m_Tree.EnsureVisible(hItem);
+	m_Tree.SetFocus();
 	return true;
 }
 
@@ -767,6 +824,12 @@ void CView::DoSort(SortInfo const* si) {
 				case ColumnType::ImageBase: return SortHelper::Sort(m1->GetImageBase(), m2->GetImageBase(), asc);
 				case ColumnType::Arch: return SortHelper::Sort(m1->GetArch(), m2->GetArch(), asc);
 				case ColumnType::Subsystem: return SortHelper::Sort(m1->GetSubsystem(), m2->GetSubsystem(), asc);
+				case ColumnType::FileVersion: return SortHelper::Sort(m1->GetVersion().FileVersion, m2->GetVersion().FileVersion, asc);
+				case ColumnType::ProductVersion: return SortHelper::Sort(m1->GetVersion().ProductVersion, m2->GetVersion().ProductVersion, asc);
+				case ColumnType::Company: return SortHelper::Sort(m1->GetVersion().Company, m2->GetVersion().Company, asc);
+				case ColumnType::Description: return SortHelper::Sort(m1->GetVersion().Description, m2->GetVersion().Description, asc);
+				case ColumnType::Signer:
+					return SortHelper::Sort(ModuleColumnText(*m1, tag), ModuleColumnText(*m2, tag), asc);
 			}
 			return false;
 		};
@@ -1060,15 +1123,8 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	CreateImageLists();
 
 	auto cm = GetColumnManager(m_ModuleList);
-	cm->AddColumn(L"Module Name", LVCFMT_LEFT, 280, ColumnType::Name);
-	cm->AddColumn(L"Full Path", LVCFMT_LEFT, 350, ColumnType::Path);
-	cm->AddColumn(L"Implementation DLL", LVCFMT_LEFT, 150, ColumnType::ApiSetHost);
-	cm->AddColumn(L"File Size", LVCFMT_RIGHT, 100, ColumnType::FileSize);
-	cm->AddColumn(L"File Time", LVCFMT_LEFT, 150, ColumnType::FileTime);
-	cm->AddColumn(L"Link Time Stamp", LVCFMT_LEFT, 100, ColumnType::LinkTime);
-	cm->AddColumn(L"Arch", LVCFMT_LEFT, 60, ColumnType::Arch);
-	cm->AddColumn(L"Image Base", LVCFMT_RIGHT, 100, ColumnType::ImageBase);
-	cm->AddColumn(L"Subsystem", LVCFMT_LEFT, 70, ColumnType::Subsystem);
+	for (auto& column : s_ModuleColumns)
+		cm->AddColumn(column.Name, column.Format, column.Width, column.Tag);
 
 	cm = GetColumnManager(m_ImportsList);
 	cm->AddColumn(L"Name", LVCFMT_LEFT, 250, ColumnType::Name);
@@ -1167,4 +1223,203 @@ WORD ModuleInfo::GetSubsystem() const {
 		m_Subsystem = PE->GetFileInfo()->IsPE64 ? PE->GetNTHeader()->NTHdr64.OptionalHeader.Subsystem : PE->GetNTHeader()->NTHdr32.OptionalHeader.Subsystem;
 	}
 	return m_Subsystem;
+}
+
+
+VersionDetails const& ModuleInfo::GetVersion() const {
+	if (!m_Version)
+		m_Version = FullPath.empty() || IsApiSet ? VersionDetails{} : ReadVersionDetails(FullPath);
+	return *m_Version;
+}
+
+SignatureDetails const& ModuleInfo::GetSignature() const {
+	if (!m_Signature)
+		m_Signature = FullPath.empty() || IsApiSet ? SignatureDetails{} : ReadSignature(FullPath);
+	return *m_Signature;
+}
+
+namespace {
+	std::wstring Widen(std::string const& text) {
+		return std::wstring(text.begin(), text.end());	// function and module names are ASCII
+	}
+
+	std::wstring CsvField(std::wstring_view text) {
+		if (text.find_first_of(L",\"\r\n") == std::wstring_view::npos)
+			return std::wstring(text);
+		std::wstring field = L"\"";
+		for (auto ch : text) {
+			if (ch == L'"')
+				field += L'"';
+			field += ch;
+		}
+		return field + L"\"";
+	}
+
+	bool WriteUtf8File(PCWSTR path, std::wstring const& text) {
+		int size = ::WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+		// with a BOM, so Excel and Notepad take it as UTF-8
+		std::string bytes = "\xEF\xBB\xBF";
+		auto offset = bytes.size();
+		bytes.resize(offset + size);
+		::WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), bytes.data() + offset, size, nullptr, nullptr);
+		auto hFile = ::CreateFile(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return false;
+		DWORD written = 0;
+		bool ok = ::WriteFile(hFile, bytes.data(), (DWORD)bytes.size(), &written, nullptr) && written == bytes.size();
+		auto error = ::GetLastError();
+		::CloseHandle(hFile);
+		::SetLastError(error);
+		return ok;
+	}
+}
+
+bool CView::SaveReport(PCWSTR path, bool csv) const {
+	CWaitCursor wait;
+	return WriteUtf8File(path, csv ? CsvReport() : TextReport());
+}
+
+std::wstring CView::CsvReport() const {
+	std::wstring out;
+	for (auto& column : s_ModuleColumns) {
+		if (&column != s_ModuleColumns)
+			out += L',';
+		out += CsvField(column.Name);
+	}
+	out += L"\r\n";
+	// every module, in the list's order, whatever the find box hides
+	for (auto& mi : m_Modules) {
+		for (auto& column : s_ModuleColumns) {
+			if (&column != s_ModuleColumns)
+				out += L',';
+			out += CsvField((PCWSTR)ModuleColumnText(*mi, column.Tag));
+		}
+		out += L"\r\n";
+	}
+	return out;
+}
+
+std::wstring CView::NodePath(HTREEITEM hItem) const {
+	std::vector<CString> names;
+	for (; hItem; hItem = m_Tree.GetParentItem(hItem)) {
+		CString text;
+		m_Tree.GetItemText(hItem, text);
+		names.push_back(text);
+	}
+	std::wstring path;
+	for (auto it = names.rbegin(); it != names.rend(); ++it) {
+		if (!path.empty())
+			path += L" > ";
+		path += (PCWSTR)*it;
+	}
+	return path;
+}
+
+std::wstring CView::NodeReportText(HTREEITEM hItem) const {
+	CString name;
+	m_Tree.GetItemText(hItem, name);
+	std::wstring text = (PCWSTR)name;
+	auto it = m_TreeItems.find(hItem);
+	if (it == m_TreeItems.end())
+		return text;
+	auto& node = *it->second;
+	if (auto mi = node.Module) {
+		if (mi->IsApiSet)
+			text += L" -> " + (node.ApiSetHost.empty() ? mi->ApiSetHost : node.ApiSetHost);
+		if (mi->Icon == IconMissing)
+			text += mi->MachineMismatch ? L"  [other architecture]" : mi->IsApiSet ? L"  [not in the API set schema]" : L"  [not found]";
+	}
+	if (node.DelayLoad)
+		text += L"  [delay-load]";
+	if (node.Forwarded)
+		text += L"  [forwarded]";
+	if (OriginalNode(hItem))
+		text += L"  [repeated]";
+	if (node.MissingImports > 0)
+		text += std::format(L"  [{} missing function{}]", node.MissingImports, node.MissingImports == 1 ? L"" : L"s");
+	return text;
+}
+
+void CView::WriteTreeReport(std::wstring& out, HTREEITEM hItem, int depth) const {
+	for (; hItem; hItem = m_Tree.GetNextSiblingItem(hItem)) {
+		out.append(depth * 4, L' ');
+		out += NodeReportText(hItem);
+		out += L"\r\n";
+		WriteTreeReport(out, m_Tree.GetChildItem(hItem), depth + 1);
+	}
+}
+
+std::wstring CView::TextReport() const {
+	std::wstring out;
+	FILETIME now;
+	::GetSystemTimeAsFileTime(&now);
+	WCHAR created[96]{};
+	DWORD flags = FDTF_SHORTDATE | FDTF_SHORTTIME | FDTF_NOAUTOREADINGORDER;
+	::SHFormatDateTime(&now, &flags, created, _countof(created));
+	auto& summary = m_Summary;
+	out += std::format(L"DepWalk report\r\n\r\nFile:                  {}\r\nArchitecture:          {}\r\nCreated:               {}\r\n"
+		L"Modules:               {}\r\nAPI sets:              {}\r\nMissing modules:       {}\r\nUnresolved functions:  {}\r\n",
+		summary.Path, MachineTypeToString(summary.Machine), created,
+		summary.Modules, summary.ApiSets, summary.Missing, summary.UnresolvedFunctions);
+
+	// problems, in the tree's order: each missing module once, each node with missing functions
+	out += L"\r\nProblems\r\n--------\r\n";
+	std::unordered_set<ModuleInfo const*> missing;
+	bool problems = false;
+	for (auto hItem = m_Tree.GetRootItem(); hItem; hItem = NextItem(hItem)) {
+		auto it = m_TreeItems.find(hItem);
+		if (it == m_TreeItems.end())
+			continue;
+		auto& node = *it->second;
+		if (node.Module && node.Module->Icon == IconMissing && missing.insert(node.Module).second) {
+			out += std::format(L"{}\r\n    {}\r\n", NodeReportText(hItem), NodePath(hItem));
+			problems = true;
+		}
+		if (node.MissingImports > 0) {
+			auto target = node.Target ? node.Target : node.Module;
+			out += std::format(L"{} doesn't export {} function{} imported through:\r\n    {}\r\n",
+				target ? target->Name : L"?", node.MissingImports, node.MissingImports == 1 ? L"" : L"s", NodePath(hItem));
+			for (auto& func : node.Imports) {
+				if (IsImportResolved(node, func).value_or(true))
+					continue;
+				if (!func.FuncName.empty())
+					out += L"        " + Widen(func.FuncName) + L"\r\n";
+				else if (auto ordinal = ImportOrdinal(func, node.ImporterIs64))
+					out += std::format(L"        #{}\r\n", *ordinal);
+			}
+			problems = true;
+		}
+	}
+	if (!problems)
+		out += L"None\r\n";
+
+	out += L"\r\nDependency tree\r\n---------------\r\n";
+	WriteTreeReport(out, m_Tree.GetRootItem(), 0);
+
+	// the modules, as a table padded to the widest value of each column
+	out += L"\r\nModules\r\n-------\r\n";
+	ColumnType const columns[] = { ColumnType::Name, ColumnType::FileVersion, ColumnType::Arch, ColumnType::Signer, ColumnType::Path };
+	std::vector<std::vector<std::wstring>> rows;
+	rows.push_back({ L"Name", L"File Version", L"Arch", L"Signer", L"Path" });
+	for (auto& mi : m_Modules) {
+		if (mi->IsApiSet)
+			continue;	// they're in the tree with their hosts
+		auto& row = rows.emplace_back();
+		for (auto tag : columns)
+			row.push_back((PCWSTR)ModuleColumnText(*mi, tag));
+	}
+	std::vector<size_t> widths(_countof(columns));
+	for (auto& row : rows)
+		for (size_t i = 0; i < row.size(); i++)
+			widths[i] = (std::max)(widths[i], row[i].size());
+	for (auto& row : rows) {
+		std::wstring line;
+		for (size_t i = 0; i < row.size(); i++) {
+			line += row[i];
+			if (i + 1 < row.size())
+				line.append(widths[i] - row[i].size() + 2, L' ');
+		}
+		out += line + L"\r\n";
+	}
+	return out;
 }

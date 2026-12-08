@@ -54,8 +54,7 @@ BEGIN
     POPUP "&File"
     BEGIN
         MENUITEM "&Open...\tCtrl+O",            ID_FILE_OPEN
-        MENUITEM "&Save\tCtrl+S",               ID_FILE_SAVE
-        MENUITEM "Save &As...",                 ID_FILE_SAVE_AS
+        MENUITEM "&Save Report...\tCtrl+S",     ID_FILE_SAVE
         MENUITEM SEPARATOR
         POPUP "&Recent Files"
         BEGIN
@@ -297,6 +296,7 @@ BEGIN
     ID_MODULE_NEXTPROBLEM   "Select the next missing module or module with missing imports\nNext Problem (F8)"
     ID_MODULE_PREVIOUSPROBLEM "Select the previous missing module or module with missing imports\nPrevious Problem (Shift+F8)"
     ID_TREE_COLLAPSEALL     "Collapse the dependency tree to the opened file's imports\nCollapse All"
+    ID_MODULE_LOCATEINTREE  "Select the tree node the module's imports are shown under\nLocate in Tree"
     ID_EDIT_FINDNEXT        "Select the next tree node whose module name contains the find text\nFind Next (F3)"
     ID_EDIT_FINDPREVIOUS    "Select the previous tree node whose module name contains the find text\nFind Previous (Shift+F3)"
 END
@@ -306,8 +306,8 @@ BEGIN
     ID_FILE_NEW             "Create a new document\nNew"
     ID_FILE_OPEN            "Open an existing document\nOpen"
     ID_FILE_CLOSE           "Close the active document\nClose"
-    ID_FILE_SAVE            "Save the active document\nSave"
-    ID_FILE_SAVE_AS         "Save the active document with a new name\nSave As"
+    ID_FILE_SAVE            "Save a report of the dependencies, or the module list as CSV\nSave Report (Ctrl+S)"
+    ID_FILE_SAVE_AS         "Save a report of the dependencies, or the module list as CSV\nSave Report"
     ID_FILE_PAGE_SETUP      "Change the printing options\nPage Setup"
     ID_FILE_PRINT_SETUP     "Change the printer and printing options\nPrint Setup"
     ID_FILE_PRINT           "Print the active document\nPrint"

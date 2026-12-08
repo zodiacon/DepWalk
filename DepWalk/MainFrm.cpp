@@ -67,6 +67,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_TREE_GOTOORIGINAL, view && view->CanGoToOriginal());
 	UIEnable(ID_TREE_LOCATEMODULE, view && view->CanLocateModule());
 	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
+	UIEnable(ID_FILE_SAVE, view != nullptr);
 	bool findText = view && m_FindBox.GetWindowTextLength() > 0;
 	UIEnable(ID_EDIT_FINDNEXT, findText);
 	UIEnable(ID_EDIT_FINDPREVIOUS, findText);
@@ -136,8 +137,6 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	UISetCheck(ID_VIEW_STATUS_BAR, 1);
 
 	// not implemented yet
-	UIEnable(ID_FILE_SAVE, false);
-	UIEnable(ID_FILE_SAVE_AS, false);
 	UIEnable(ID_TOOLS_SYSTEMINFORMATION, false);
 
 	if (AppSettings::Get().DarkMode())
@@ -326,6 +325,7 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
 		{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
 		{ ID_EDIT_FIND, IDI_FIND },
+		{ ID_MODULE_LOCATEINTREE, IDI_LOCATE },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
@@ -432,6 +432,44 @@ LRESULT CMainFrame::OnFileOpen(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 	if (ok)
 		OpenFile(dlg.m_szFileName);
 
+	return 0;
+}
+
+LRESULT CMainFrame::OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	// "<file name without extension>.txt" in the opened file's folder
+	auto& path = view->GetSummary().Path;
+	WCHAR name[MAX_PATH], folder[MAX_PATH];
+	::StringCchCopy(name, _countof(name), ::PathFindFileName(path.c_str()));
+	::PathRemoveExtension(name);
+	::StringCchCopy(folder, _countof(folder), path.c_str());
+	::PathRemoveFileSpec(folder);
+	CSimpleFileDialog dlg(FALSE, L"txt", name, OFN_EXPLORER | OFN_ENABLESIZING | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+		L"Text Report (*.txt)\0*.txt\0Module List as CSV (*.csv)\0*.csv\0", m_hWnd);
+	dlg.m_ofn.lpstrInitialDir = folder;
+	WTLHelper::SuspendHook();
+	auto ok = dlg.DoModal() == IDOK;
+	WTLHelper::ResumeHook();
+	if (!ok)
+		return 0;
+
+	// the extension decides, else the type chosen
+	auto ext = ::PathFindExtension(dlg.m_szFileName);
+	bool csv = _wcsicmp(ext, L".csv") == 0 || (_wcsicmp(ext, L".txt") != 0 && dlg.m_ofn.nFilterIndex == 2);
+	if (!view->SaveReport(dlg.m_szFileName, csv)) {
+		auto error = ::GetLastError();
+		CString text;
+		PWSTR message = nullptr;
+		if (::FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+			nullptr, error, 0, (PWSTR)&message, 0, nullptr)) {
+			text = message;
+			::LocalFree(message);
+		}
+		AtlMessageBox(m_hWnd, std::format(L"Failed to save {}.\n\n{}", dlg.m_szFileName, (PCWSTR)text).c_str(),
+			IDR_MAINFRAME, MB_ICONERROR);
+	}
 	return 0;
 }
 
