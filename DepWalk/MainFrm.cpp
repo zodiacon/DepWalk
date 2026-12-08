@@ -417,15 +417,32 @@ void CMainFrame::SetAlwaysOnTop(bool alwaysOnTop) {
 	UISetCheck(ID_OPTIONS_ALWAYSONTOP, alwaysOnTop);
 }
 
-LRESULT CMainFrame::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+void CMainFrame::SaveState() {
 	// the views are destroyed after the frame: the active one's layout is the one kept
-	if (!m_ReportMode) {
+	if (!m_ReportMode && !CView::s_LayoutSaved) {
 		if (auto view = ActiveView())
 			view->SaveLayout();
 		AppSettings::Get().SaveWindowPosition(m_hWnd, L"MainWindow");
 		AppSettings::Get().Save();
 	}
 	CView::s_LayoutSaved = true;
+}
+
+LRESULT CMainFrame::OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	//
+	// Destroying the windows deletes every tree item, and a tree view announces each deletion to accessibility
+	// listeners (NotifyWinEvent). With programs that watch window events running (PowerToys, screen readers),
+	// that's about half a millisecond an item: seconds for a big tree, whatever its redraw state. Nothing else
+	// needs the teardown, so once the settings are saved the process ends, and Windows frees the windows
+	// without running the controls' code
+	//
+	SaveState();
+	ShowWindow(SW_HIDE);
+	::ExitProcess(0);
+}
+
+LRESULT CMainFrame::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	SaveState();
 
 	// unregister message filtering and idle updates
 	CMessageLoop* pLoop = _Module.GetMessageLoop();

@@ -62,7 +62,8 @@ namespace {
 				std::wstring message;
 				code = wndMain.WriteReport(argv[3], argv[2], message);
 				Print(message);
-				wndMain.DestroyWindow();
+				// destroying a big tree takes seconds (see CMainFrame::OnClose), and the report is written
+				::ExitProcess(code);
 			}
 			else {
 				Print(L"Failed to create the main window");
