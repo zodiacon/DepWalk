@@ -68,6 +68,10 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_TREE_LOCATEMODULE, view && view->CanLocateModule());
 	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
 	UIEnable(ID_FILE_SAVE, view != nullptr);
+	UIEnable(ID_VIEW_REFRESH, view != nullptr);
+	bool file = view && view->CanOpenModuleFile();
+	for (UINT id : { ID_MODULE_OPENFOLDER, ID_MODULE_PROPERTIES, ID_MODULE_COPYPATH })
+		UIEnable(id, file);
 	bool findText = view && m_FindBox.GetWindowTextLength() > 0;
 	UIEnable(ID_EDIT_FINDNEXT, findText);
 	UIEnable(ID_EDIT_FINDPREVIOUS, findText);
@@ -326,6 +330,8 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
 		{ ID_EDIT_FIND, IDI_FIND },
 		{ ID_MODULE_LOCATEINTREE, IDI_LOCATE },
+		{ ID_MODULE_OPENFOLDER, IDI_OPEN },
+		{ ID_MODULE_COPYPATH, IDI_COPY },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
@@ -406,6 +412,11 @@ void CMainFrame::SetAlwaysOnTop(bool alwaysOnTop) {
 }
 
 LRESULT CMainFrame::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	// the views are destroyed after the frame: the active one's layout is the one kept
+	if (auto view = ActiveView())
+		view->SaveLayout();
+	CView::s_LayoutSaved = true;
+	AppSettings::Get().SaveWindowPosition(m_hWnd, L"MainWindow");
 	AppSettings::Get().Save();
 
 	// unregister message filtering and idle updates
@@ -470,6 +481,18 @@ LRESULT CMainFrame::OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 		AtlMessageBox(m_hWnd, std::format(L"Failed to save {}.\n\n{}", dlg.m_szFileName, (PCWSTR)text).c_str(),
 			IDR_MAINFRAME, MB_ICONERROR);
 	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnRefresh(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	if (!view->Refresh())
+		AtlMessageBox(m_hWnd, std::format(L"Failed to open {}.", view->GetSummary().Path).c_str(), IDR_MAINFRAME, MB_ICONERROR);
+	// the file's icon and the counts may have changed
+	UpdateTabImages();
+	UpdateStatusBar();
 	return 0;
 }
 

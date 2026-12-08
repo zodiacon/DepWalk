@@ -73,6 +73,8 @@ BEGIN
     END
     POPUP "&View"
     BEGIN
+        MENUITEM "&Refresh\tF5",              ID_VIEW_REFRESH
+        MENUITEM SEPARATOR
         MENUITEM "&Toolbar",                    ID_VIEW_TOOLBAR
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
     END
@@ -81,6 +83,10 @@ BEGIN
         MENUITEM "&Locate in Module List",      ID_TREE_LOCATEMODULE
         MENUITEM "&Go to Original",             ID_TREE_GOTOORIGINAL
         MENUITEM "&Collapse All",               ID_TREE_COLLAPSEALL
+        MENUITEM SEPARATOR
+        MENUITEM "Open Containing &Folder",     ID_MODULE_OPENFOLDER
+        MENUITEM "P&roperties\tAlt+Enter",     ID_MODULE_PROPERTIES
+        MENUITEM "Copy Full P&ath",             ID_MODULE_COPYPATH
         MENUITEM SEPARATOR
         MENUITEM "&Next Problem\tF8",           ID_MODULE_NEXTPROBLEM
         MENUITEM "&Previous Problem\tShift+F8", ID_MODULE_PREVIOUSPROBLEM
@@ -224,6 +230,8 @@ BEGIN
     VK_F8,          ID_MODULE_NEXTPROBLEM,  VIRTKEY 
     "F",            ID_EDIT_FIND,           VIRTKEY, CONTROL
     VK_F3,          ID_EDIT_FINDNEXT,       VIRTKEY 
+    VK_F5,          ID_VIEW_REFRESH,        VIRTKEY 
+    VK_RETURN,      ID_MODULE_PROPERTIES,   VIRTKEY, ALT
     VK_F3,          ID_EDIT_FINDPREVIOUS,   VIRTKEY, SHIFT
     VK_F8,          ID_MODULE_PREVIOUSPROBLEM, VIRTKEY, SHIFT
 END
@@ -296,6 +304,10 @@ BEGIN
     ID_MODULE_NEXTPROBLEM   "Select the next missing module or module with missing imports\nNext Problem (F8)"
     ID_MODULE_PREVIOUSPROBLEM "Select the previous missing module or module with missing imports\nPrevious Problem (Shift+F8)"
     ID_TREE_COLLAPSEALL     "Collapse the dependency tree to the opened file's imports\nCollapse All"
+    ID_MODULE_OPENFOLDER    "Open an Explorer window on the module's folder, with the file selected\nOpen Containing Folder"
+    ID_MODULE_PROPERTIES    "Show the module file's properties\nProperties (Alt+Enter)"
+    ID_MODULE_COPYPATH      "Copy the module's full path\nCopy Full Path"
+    ID_VIEW_REFRESH         "Parse the file again, for changes on disk\nRefresh (F5)"
     ID_MODULE_LOCATEINTREE  "Select the tree node the module's imports are shown under\nLocate in Tree"
     ID_EDIT_FINDNEXT        "Select the next tree node whose module name contains the find text\nFind Next (F3)"
     ID_EDIT_FINDPREVIOUS    "Select the previous tree node whose module name contains the find text\nFind Previous (Shift+F3)"

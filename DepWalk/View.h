@@ -70,6 +70,8 @@ public:
 	using CFrameView::CFrameView;
 
 	bool ParseModules(PCWSTR path);
+	// parses the file again, keeping the find box's filter and, where the node's still there, the selection
+	bool Refresh();
 	HICON GetMainIcon() const;
 
 	// what the status bar shows for the view
@@ -86,6 +88,13 @@ public:
 	bool CanGoToOriginal() const;
 	bool CanLocateModule() const;
 	bool HasProblems() const;
+	// whether the module of the selected node (or module list row, if the list has the focus) is a file
+	bool CanOpenModuleFile() const;
+
+	// the splitters' positions and the lists' columns: saved when a view closes, and applied to new views
+	void SaveLayout() const;
+	// set when the app closes: the active view has saved its layout, and the others don't replace it
+	inline static bool s_LayoutSaved{ false };
 
 	// the find box: the lists show only the rows whose name contains text, in any case ("": all of them)
 	void SetFilter(std::wstring const& text);
@@ -127,6 +136,9 @@ protected:
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnCollapseAll)
 		COMMAND_ID_HANDLER(ID_MODULE_LOCATEINTREE, OnLocateInTree)
+		COMMAND_ID_HANDLER(ID_MODULE_OPENFOLDER, OnOpenFolder)
+		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnProperties)
+		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnCopyPath)
 		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
@@ -164,6 +176,11 @@ private:
 	std::wstring CsvReport() const;
 	// selects the tree node a module's imports are shown under; row is in the module list
 	bool LocateInTree(int row);
+	// the module the file commands act on: the module list's selected row if the list has the focus, else the tree's node
+	ModuleInfo const* CurrentModule() const;
+	// the file commands, for the menus that offer them
+	void AppendFileCommands(CMenu& menu) const;
+	void ApplyLayout();
 
 	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1, ModuleInfo const* importer = nullptr);
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
@@ -202,6 +219,9 @@ private:
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateInTree(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnOpenFolder(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnProperties(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnCopyPath(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

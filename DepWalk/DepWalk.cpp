@@ -22,7 +22,14 @@ int Run(LPCTSTR /*lpstrCmdLine*/ = NULL, int nCmdShow = SW_SHOWDEFAULT) {
 		return 0;
 	}
 
-	wndMain.ShowWindow(nCmdShow);
+	// where it was when it last closed (restored, if it was minimized)
+	if (AppSettings::Get().LoadWindowPosition(wndMain, L"MainWindow")) {
+		if (wndMain.IsIconic())
+			wndMain.ShowWindow(SW_RESTORE);
+	}
+	else {
+		wndMain.ShowWindow(nCmdShow);
+	}
 
 	// files named on the command line, each in a tab
 	int argc;

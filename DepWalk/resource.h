@@ -49,13 +49,16 @@
 #define ID_EDIT_FINDNEXT                32788
 #define ID_EDIT_FINDPREVIOUS            32789
 #define ID_MODULE_LOCATEINTREE          32790
+#define ID_MODULE_OPENFOLDER            32791
+#define ID_MODULE_PROPERTIES            32792
+#define ID_MODULE_COPYPATH              32793
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        223
-#define _APS_NEXT_COMMAND_VALUE         32791
+#define _APS_NEXT_COMMAND_VALUE         32794
 #define _APS_NEXT_CONTROL_VALUE         1004
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

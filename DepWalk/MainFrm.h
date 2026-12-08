@@ -32,6 +32,10 @@ public:
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_MODULE_OPENFOLDER, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_VIEW_REFRESH, OnRefresh)
 		COMMAND_ID_HANDLER(ID_EDIT_FIND, OnFind)
 		COMMAND_ID_HANDLER(ID_EDIT_FINDNEXT, OnFindNext)
 		COMMAND_ID_HANDLER(ID_EDIT_FINDPREVIOUS, OnFindNext)
@@ -96,6 +100,7 @@ private:
 	LRESULT OnFileExit(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnFileOpen(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnRefresh(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	// a Module menu command, for the active tab's view
 	LRESULT OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

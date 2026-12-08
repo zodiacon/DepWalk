@@ -6,6 +6,7 @@
 #include "resource.h"
 #include "View.h"
 #include "ApiSets.h"
+#include "AppSettings.h"
 #include <SortHelper.h>
 #include <ListViewhelper.h>
 #include <ClipboardHelper.h>
@@ -516,6 +517,8 @@ bool CView::OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt) {
 		menu.AppendMenu(MF_STRING, ID_TREE_GOTOORIGINAL, L"&Go to Original");
 	menu.AppendMenu(MF_STRING, ID_TREE_COLLAPSEALL, L"Collapse &All");
 	menu.AppendMenu(MF_SEPARATOR);
+	AppendFileCommands(menu);
+	menu.AppendMenu(MF_SEPARATOR);
 	menu.AppendMenu(MF_STRING, ID_EDIT_COPY, L"&Copy");
 	Frame()->InitMenu(menu);
 	menu.TrackPopupMenu(TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, m_hWnd);
@@ -536,6 +539,8 @@ bool CView::OnRightClickList(HWND list, int row, int col, POINT const& pt) const
 	menu.CreatePopupMenu();
 	if (list == m_ModuleList) {
 		menu.AppendMenu(MF_STRING, ID_MODULE_LOCATEINTREE, L"Locate in &Tree\tDouble-click");
+		menu.AppendMenu(MF_SEPARATOR);
+		AppendFileCommands(menu);
 		menu.AppendMenu(MF_SEPARATOR);
 	}
 	menu.AppendMenu(MF_STRING, ID_EDIT_COPY, L"&Copy");
@@ -1141,12 +1146,17 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	cm->AddColumn(L"Name RVA", LVCFMT_RIGHT, 100, ColumnType::NameRVA);
 	cm->AddColumn(L"Undecorated Name", LVCFMT_LEFT, 250, ColumnType::UndecoratedName);
 
+	ApplyLayout();
 	ApplyFont();
 
 	return 0;
 }
 
 LRESULT CView::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	// a closed tab's layout is the one the next view gets (when the app closes, the active view's is saved first)
+	if (!s_LayoutSaved)
+		SaveLayout();
+
 	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list)
 	for (auto images : { &m_ModuleImages, &m_ExportImages, &m_ImportImages })
 		if (*images)
@@ -1422,4 +1432,169 @@ std::wstring CView::TextReport() const {
 		out += line + L"\r\n";
 	}
 	return out;
+}
+
+//
+// layout: "Splitters" holds the three splitters' positions in percent; "<list>Columns" holds a list's column count,
+// then its column order, then the widths at 96 DPI
+//
+void CView::SaveLayout() const {
+	auto& settings = AppSettings::Get();
+	int positions[] = { m_MainSplitter.GetSplitterPosPct(), m_VSplitter.GetSplitterPosPct(), m_HSplitter.GetSplitterPosPct() };
+	// -1: the view was never laid out
+	if (std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; }))
+		settings.SetInts(L"Splitters", { positions[0], positions[1], positions[2] });
+
+	UINT dpi = DpiHelper::GetDpi(m_hWnd);
+	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList }, { L"ExportColumns", &m_ExportsList } }) {
+		int count = list->GetHeader().GetItemCount();
+		if (count <= 0)
+			continue;
+		std::vector<int> values(1 + 2 * count);
+		values[0] = count;
+		list->GetColumnOrderArray(count, values.data() + 1);
+		for (int i = 0; i < count; i++)
+			values[1 + count + i] = DpiHelper::Scale(list->GetColumnWidth(i), USER_DEFAULT_SCREEN_DPI, dpi);
+		settings.SetInts(name, values);
+	}
+}
+
+void CView::ApplyLayout() {
+	auto& settings = AppSettings::Get();
+	if (auto positions = settings.GetInts(L"Splitters"); positions.size() == 3 &&
+		std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; })) {
+		m_MainSplitter.SetSplitterPosPct(positions[0]);
+		m_VSplitter.SetSplitterPosPct(positions[1]);
+		m_HSplitter.SetSplitterPosPct(positions[2]);
+	}
+
+	UINT dpi = DpiHelper::GetDpi(m_hWnd);
+	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList }, { L"ExportColumns", &m_ExportsList } }) {
+		auto values = settings.GetInts(name);
+		int count = list->GetHeader().GetItemCount();
+		// saved for other columns (an older version): the defaults stay
+		if (values.size() != size_t(1 + 2 * count) || values[0] != count)
+			continue;
+		std::vector<int> order(values.begin() + 1, values.begin() + 1 + count);
+		auto sorted = order;
+		std::ranges::sort(sorted);
+		bool valid = true;
+		for (int i = 0; i < count; i++)
+			valid = valid && sorted[i] == i;
+		if (valid)
+			list->SetColumnOrderArray(count, order.data());
+		for (int i = 0; i < count; i++)
+			if (int width = values[1 + count + i]; width >= 0 && width < 5000)
+				list->SetColumnWidth(i, DpiHelper::Scale(width, dpi));
+	}
+}
+
+//
+// file commands
+//
+ModuleInfo const* CView::CurrentModule() const {
+	if (::GetFocus() == m_ModuleList) {
+		int row = m_ModuleList.GetSelectedIndex();
+		return row >= 0 && row < (int)m_ModuleRows.size() ? m_Modules[m_ModuleRows[row]].get() : nullptr;
+	}
+	auto node = SelectedNode();
+	return node ? node->Module : nullptr;
+}
+
+bool CView::CanOpenModuleFile() const {
+	auto mi = CurrentModule();
+	return mi && !mi->IsApiSet && !mi->FullPath.empty();
+}
+
+void CView::AppendFileCommands(CMenu& menu) const {
+	UINT flags = MF_STRING | (CanOpenModuleFile() ? 0 : MF_GRAYED);
+	menu.AppendMenu(flags, ID_MODULE_OPENFOLDER, L"Open Containing &Folder");
+	menu.AppendMenu(flags, ID_MODULE_PROPERTIES, L"P&roperties\tAlt+Enter");
+	menu.AppendMenu(flags, ID_MODULE_COPYPATH, L"Copy Full &Path");
+}
+
+LRESULT CView::OnOpenFolder(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (!CanOpenModuleFile())
+		return 0;
+	// an Explorer window on the folder, with the file selected
+	if (auto pidl = ::ILCreateFromPath(CurrentModule()->FullPath.c_str())) {
+		::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+		::ILFree(pidl);
+	}
+	return 0;
+}
+
+LRESULT CView::OnProperties(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (CanOpenModuleFile())
+		::SHObjectProperties(m_hWnd, SHOP_FILEPATH, CurrentModule()->FullPath.c_str(), nullptr);
+	return 0;
+}
+
+LRESULT CView::OnCopyPath(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (CanOpenModuleFile())
+		ClipboardHelper::CopyText(m_hWnd, CurrentModule()->FullPath.c_str());
+	return 0;
+}
+
+//
+// refresh
+//
+bool CView::Refresh() {
+	auto path = m_Summary.Path;
+	// the selected node, as the names from the root down
+	std::vector<CString> names;
+	for (auto hItem = m_Tree.GetSelectedItem(); hItem; hItem = m_Tree.GetParentItem(hItem)) {
+		CString text;
+		m_Tree.GetItemText(hItem, text);
+		names.insert(names.begin(), text);
+	}
+
+	CWaitCursor wait;
+	// the tree goes first: deleting it changes the selection, and that reads the nodes' data
+	m_Tree.DeleteAllItems();
+	m_TreeItems.clear();
+	m_ModulesMap.clear();
+	m_HostModules.clear();
+	m_PendingDelayImports.clear();
+	m_UsedNames.clear();
+	m_UsedOrdinals.clear();
+	m_ModuleRows.clear();
+	m_ImportRows.clear();
+	m_ExportRows.clear();
+	for (auto list : { &m_ModuleList, &m_ImportsList, &m_ExportsList })
+		list->SetItemCount(0);
+	m_Modules.clear();
+	m_Summary = {};
+	m_Summary.Path = path;	// what the status bar and an error show if it can't be opened now
+	m_Resolver.reset();
+	// without the old file's icon (the file may have a new one)
+	m_RootPath.clear();
+	m_RootImage = -1;
+	CreateImageLists();
+
+	if (!ParseModules(path.c_str()))
+		return false;
+	Sort(m_ModuleList);
+
+	// the same node, or as far down its path as the tree still goes
+	HTREEITEM hSelect = nullptr;
+	auto hLevel = m_Tree.GetRootItem();
+	for (auto& name : names) {
+		auto hItem = hLevel;
+		for (; hItem; hItem = m_Tree.GetNextSiblingItem(hItem)) {
+			CString text;
+			m_Tree.GetItemText(hItem, text);
+			if (text == name)
+				break;
+		}
+		if (!hItem)
+			break;
+		hSelect = hItem;
+		hLevel = m_Tree.GetChildItem(hItem);
+	}
+	if (hSelect) {
+		m_Tree.SelectItem(hSelect);
+		m_Tree.EnsureVisible(hSelect);
+	}
+	return true;
 }
