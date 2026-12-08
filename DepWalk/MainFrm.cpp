@@ -47,9 +47,6 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	images.Create(iconSize, iconSize, ILC_COLOR32 | ILC_MASK, 4, 4);
 	m_view.SetImageList(images);
 
-	UISetCheck(ID_VIEW_TOOLBAR, 1);
-	UISetCheck(ID_VIEW_STATUS_BAR, 1);
-
 	// register object for message filtering and idle updates
 	CMessageLoop* pLoop = _Module.GetMessageLoop();
 	ATLASSERT(pLoop != NULL);
@@ -68,6 +65,9 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 
 	InitMenu(GetMenu());
 	UIAddMenu(GetMenu());
+	// after UIAddMenu: the UI map ignores IDs it doesn't have yet
+	UISetCheck(ID_VIEW_TOOLBAR, 1);
+	UISetCheck(ID_VIEW_STATUS_BAR, 1);
 
 	// not implemented yet
 	UIEnable(ID_FILE_SAVE, false);
