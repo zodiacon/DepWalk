@@ -43,7 +43,6 @@ public:
 	static std::optional<WORD> ReadMachine(PCWSTR path);
 	static bool IsCompatibleMachine(WORD target, WORD module);
 
-private:
 	struct LessNoCase {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {
 			return _wcsicmp(s1.c_str(), s2.c_str()) < 0;
@@ -51,7 +50,10 @@ private:
 	};
 	using NameSet = std::set<std::wstring, LessNoCase>;
 
+	// the KnownDLLs of 64-bit (or native) processes, or of 32-bit ones on a 64-bit system (wow)
 	static NameSet const& KnownDlls(bool wow);
+
+private:
 
 	std::optional<Result> Search(std::wstring_view name) const;
 	bool IsKnownDll(std::wstring_view name) const;

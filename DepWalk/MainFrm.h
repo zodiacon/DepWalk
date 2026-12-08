@@ -12,6 +12,24 @@
 
 class CView;
 
+//
+// the tabs of the open files; with none, it says how to open one instead of showing an empty gray area
+//
+class CMainTabView : public CNativeCustomTabViewImpl<CMainTabView> {
+public:
+	DECLARE_WND_CLASS_EX(_T("DepWalk_TabView"), CS_HREDRAW | CS_VREDRAW, COLOR_APPWORKSPACE)
+
+	BEGIN_MSG_MAP(CMainTabView)
+		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
+		MESSAGE_HANDLER(WM_PAINT, OnPaint)
+		CHAIN_MSG_MAP(CNativeCustomTabViewImpl<CMainTabView>)
+	END_MSG_MAP()
+
+private:
+	LRESULT OnEraseBkgnd(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled);
+	LRESULT OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled);
+};
+
 class CMainFrame :
 	public CFrameWindowImpl<CMainFrame>,
 	public CAutoUpdateUI<CMainFrame>,
@@ -36,6 +54,7 @@ public:
 		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_VIEW_REFRESH, OnRefresh)
+		COMMAND_ID_HANDLER(ID_TOOLS_SYSTEMINFORMATION, OnSystemInfo)
 		COMMAND_ID_HANDLER(ID_EDIT_FIND, OnFind)
 		COMMAND_ID_HANDLER(ID_EDIT_FINDNEXT, OnFindNext)
 		COMMAND_ID_HANDLER(ID_EDIT_FINDPREVIOUS, OnFindNext)
@@ -101,6 +120,7 @@ private:
 	LRESULT OnFileOpen(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnRefresh(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnSystemInfo(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	// a Module menu command, for the active tab's view
 	LRESULT OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
@@ -120,7 +140,7 @@ private:
 	LRESULT OnResetFont(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnRecentFile(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 
-	CNativeCustomTabView m_view;
+	CMainTabView m_view;
 	CToolBarCtrl m_ToolBar;
 	CEdit m_FindBox;	// in the rebar's second band
 	CFont m_FindFont;

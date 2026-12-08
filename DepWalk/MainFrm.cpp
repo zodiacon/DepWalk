@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "resource.h"
 #include "AboutDlg.h"
+#include "SystemInfoDlg.h"
 #include "View.h"
 #include "MainFrm.h"
 #include "AppSettings.h"
@@ -11,6 +12,8 @@ const int WINDOW_MENU_POSITION = 6;
 
 static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ ID_FILE_OPEN, IDI_OPEN },
+	{ ID_FILE_SAVE, IDI_SAVE },
+	{ ID_VIEW_REFRESH, IDI_REFRESH },
 	{ 0 },
 	{ ID_EDIT_COPY, IDI_COPY },
 	{ 0 },
@@ -140,8 +143,6 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	UISetCheck(ID_VIEW_TOOLBAR, 1);
 	UISetCheck(ID_VIEW_STATUS_BAR, 1);
 
-	// not implemented yet
-	UIEnable(ID_TOOLS_SYSTEMINFORMATION, false);
 
 	if (AppSettings::Get().DarkMode())
 		UISetCheck(ID_OPTIONS_DARKMODE, true);
@@ -331,6 +332,7 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_EDIT_FIND, IDI_FIND },
 		{ ID_MODULE_LOCATEINTREE, IDI_LOCATE },
 		{ ID_MODULE_OPENFOLDER, IDI_OPEN },
+		{ ID_VIEW_REFRESH, IDI_REFRESH },
 		{ ID_MODULE_COPYPATH, IDI_COPY },
 	};
 
@@ -493,6 +495,45 @@ LRESULT CMainFrame::OnRefresh(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl
 	// the file's icon and the counts may have changed
 	UpdateTabImages();
 	UpdateStatusBar();
+	return 0;
+}
+
+LRESULT CMainFrame::OnSystemInfo(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	CSystemInfoDlg dlg;
+	dlg.DoModal(m_hWnd);
+	return 0;
+}
+
+LRESULT CMainTabView::OnEraseBkgnd(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	// with no tabs, WM_PAINT paints it all
+	if (GetPageCount() > 0)
+		bHandled = FALSE;
+	return 1;
+}
+
+LRESULT CMainTabView::OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	if (GetPageCount() > 0) {
+		bHandled = FALSE;
+		return 0;
+	}
+	CPaintDC dc(m_hWnd);
+	CRect rc;
+	GetClientRect(&rc);
+	// the views' colors (dark mode gives them its own), and the text halfway to the background
+	auto back = ::GetSysColor(COLOR_WINDOW), text = ::GetSysColor(COLOR_WINDOWTEXT);
+	dc.FillSolidRect(&rc, back);
+	auto mix = [](BYTE a, BYTE b) { return BYTE((a + b) / 2); };
+	dc.SetTextColor(RGB(mix(GetRValue(back), GetRValue(text)), mix(GetGValue(back), GetGValue(text)), mix(GetBValue(back), GetBValue(text))));
+	dc.SetBkMode(TRANSPARENT);
+
+	LOGFONT lf;
+	::SystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(lf), &lf, 0, DpiHelper::GetDpi(m_hWnd));
+	lf.lfHeight = lf.lfHeight * 4 / 3;
+	CFont font;
+	font.CreateFontIndirect(&lf);
+	auto old = dc.SelectFont(font);
+	dc.DrawText(L"Open a file with File > Open (Ctrl+O), or drop one here", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	dc.SelectFont(old);
 	return 0;
 }
 

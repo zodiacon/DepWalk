@@ -324,6 +324,7 @@
     <ClCompile Include="MainFrm.cpp" />
     <ClCompile Include="ModuleResolver.cpp" />
     <ClCompile Include="FileDetails.cpp" />
+    <ClCompile Include="SystemInfoDlg.cpp" />
     <ClCompile Include="RecentFilesManager.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
@@ -343,6 +344,7 @@
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="ModuleResolver.h" />
     <ClInclude Include="FileDetails.h" />
+    <ClInclude Include="SystemInfoDlg.h" />
     <ClInclude Include="RecentFilesManager.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="pch.h" />

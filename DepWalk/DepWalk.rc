@@ -167,11 +167,23 @@ IDI_COLLAPSE            ICON                    "res\\Collapse.ico"
 
 IDI_FIND                ICON                    "res\\Find.ico"
 
+IDI_REFRESH             ICON                    "res\\refresh.ico"
+
 
 /////////////////////////////////////////////////////////////////////////////
 //
 // Dialog
 //
+
+IDD_SYSINFO DIALOGEX 0, 0, 400, 280
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+CAPTION "System Information"
+FONT 9, "Segoe UI", 0, 0, 0x0
+BEGIN
+    CONTROL         "",IDC_INFOLIST,"SysListView32",LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,7,7,386,244
+    PUSHBUTTON      "&Copy",IDC_COPYINFO,7,259,50,14
+    DEFPUSHBUTTON   "Close",IDOK,343,259,50,14
+END
 
 IDD_ABOUTBOX DIALOGEX 0, 0, 188, 81
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -308,6 +320,7 @@ BEGIN
     ID_MODULE_PROPERTIES    "Show the module file's properties\nProperties (Alt+Enter)"
     ID_MODULE_COPYPATH      "Copy the module's full path\nCopy Full Path"
     ID_VIEW_REFRESH         "Parse the file again, for changes on disk\nRefresh (F5)"
+    ID_TOOLS_SYSTEMINFORMATION "Show what modules are resolved from: Windows, the search folders, API sets, KnownDLLs and PATH\nSystem Information"
     ID_MODULE_LOCATEINTREE  "Select the tree node the module's imports are shown under\nLocate in Tree"
     ID_EDIT_FINDNEXT        "Select the next tree node whose module name contains the find text\nFind Next (F3)"
     ID_EDIT_FINDPREVIOUS    "Select the previous tree node whose module name contains the find text\nFind Previous (Shift+F3)"

@@ -3,6 +3,7 @@
 // Used by DepWalk.rc
 //
 #define IDD_ABOUTBOX                    100
+#define IDD_SYSINFO                     101
 #define IDR_MAINFRAME                   128
 #define IDI_DLL                         202
 #define IDI_FUNC_EXPORT                 203
@@ -27,10 +28,13 @@
 #define IDI_GOTO                        220
 #define IDI_COLLAPSE                    221
 #define IDI_FIND                        222
+#define IDI_REFRESH                     223
 #define IDC_VERSION                     1000
 #define IDC_COPYRIGHT                   1001
 #define IDC_SYSLINK                     1002
 #define IDC_FINDBOX                     1003
+#define IDC_INFOLIST                    1004
+#define IDC_COPYINFO                    1005
 #define ID_WINDOW_CLOSE                 32772
 #define ID_WINDOW_CLOSE_ALL             32773
 #define ID_OPTIONS_DARKMODE             32775
@@ -57,9 +61,9 @@
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        223
+#define _APS_NEXT_RESOURCE_VALUE        224
 #define _APS_NEXT_COMMAND_VALUE         32794
-#define _APS_NEXT_CONTROL_VALUE         1004
+#define _APS_NEXT_CONTROL_VALUE         1006
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

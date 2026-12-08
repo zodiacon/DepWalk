@@ -41,6 +41,10 @@ namespace {
 			c = towlower(c);
 	}
 
+	API_SET_NAMESPACE const* GetRawSchema() {
+		return (API_SET_NAMESPACE const*)NtCurrentTeb()->ProcessEnvironmentBlock->Reserved9[0];
+	}
+
 	API_SET_NAMESPACE const* GetSchema() {
 		auto ns = (API_SET_NAMESPACE const*)NtCurrentTeb()->ProcessEnvironmentBlock->Reserved9[0];
 		return ns && ns->Version == 6 ? ns : nullptr;
@@ -107,4 +111,15 @@ std::optional<std::wstring> ResolveApiSetHost(PCWSTR apiSetName, PCWSTR importer
 				return host;
 	}
 	return it->second.DefaultHost;
+}
+
+ULONG ApiSetSchemaVersion() {
+	// every version starts with its number
+	auto ns = GetRawSchema();
+	return ns ? ns->Version : 0;
+}
+
+ULONG ApiSetContractCount() {
+	auto ns = GetSchema();
+	return ns ? ns->Count : 0;
 }
