@@ -82,7 +82,92 @@ LRESULT CMainFrame::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/
 	m_RecentFiles.Set(AppSettings::Get().RecentFiles());
 	UpdateRecentFilesMenu();
 
+	// files dropped from Explorer, even when DepWalk runs elevated
+	DragAcceptFiles(TRUE);
+	for (UINT msg : { UINT(WM_DROPFILES), UINT(WM_COPYDATA), 0x0049u /* WM_COPYGLOBALDATA */ })
+		::ChangeWindowMessageFilterEx(m_hWnd, msg, MSGFLT_ALLOW, nullptr);
+
+	UpdateStatusBar();
 	return 0;
+}
+
+LRESULT CMainFrame::OnDropFiles(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	auto hDrop = reinterpret_cast<HDROP>(wParam);
+	std::vector<std::wstring> paths;
+	for (UINT i = 0, count = ::DragQueryFile(hDrop, 0xFFFFFFFF, nullptr, 0); i < count; i++) {
+		std::wstring path(::DragQueryFile(hDrop, i, nullptr, 0), L'\0');
+		::DragQueryFile(hDrop, i, path.data(), (UINT)path.size() + 1);
+		paths.push_back(std::move(path));
+	}
+	// the source waits until DragFinish: release it before any error message box
+	::DragFinish(hDrop);
+	for (auto& path : paths)
+		OpenFile(path.c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnSize(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
+	UpdateStatusBar();
+	bHandled = FALSE;	// the frame lays out its bars and client
+	return 0;
+}
+
+LRESULT CMainFrame::OnPageActivated(int /*idCtrl*/, LPNMHDR /*pnmh*/, BOOL& /*bHandled*/) {
+	UpdateStatusBar();
+	return 0;
+}
+
+void CMainFrame::UpdateStatusBar() {
+	CStatusBarCtrl status(m_hWndStatusBar);
+	if (!status)
+		return;
+	int page = m_view.GetActivePage();
+	auto view = page < 0 ? nullptr : (CView*)m_view.GetPageData(page);
+	if (!view) {
+		int right = -1;
+		status.SetParts(1, &right);
+		status.SetText(0, L"Ready");
+		return;
+	}
+
+	auto& summary = view->GetSummary();
+	auto count = [](int n, PCWSTR one, PCWSTR many) {
+		CString text;
+		text.Format(L"%d %s", n, n == 1 ? one : many);
+		return text;
+	};
+	CString const texts[] = {
+		summary.Path.c_str(),
+		count(summary.Modules, L"module", L"modules"),
+		count(summary.ApiSets, L"API set", L"API sets"),
+		count(summary.Missing, L"missing module", L"missing modules"),
+		count(summary.UnresolvedFunctions, L"unresolved function", L"unresolved functions"),
+		CView::MachineTypeToString(summary.Machine),
+	};
+	const int panes = _countof(texts);
+
+	// each count's pane fits its text; the file's path gets the rest
+	CClientDC dc(status);
+	auto oldFont = dc.SelectFont(status.GetFont());
+	// the frame's width: on WM_SIZE the status bar hasn't been laid out yet
+	CRect rc;
+	GetClientRect(&rc);
+	int padding = DpiHelper::Scale(16, DpiHelper::GetDpi(m_hWnd));
+	int rights[panes];
+	int right = rc.right - ::GetSystemMetricsForDpi(SM_CXVSCROLL, DpiHelper::GetDpi(m_hWnd));	// the size grip
+	for (int i = panes - 1; i > 0; i--) {
+		rights[i] = right;
+		CSize size;
+		dc.GetTextExtent(texts[i], texts[i].GetLength(), &size);
+		right -= size.cx + padding;
+	}
+	rights[0] = (std::max)(right, 0);
+	rights[panes - 1] = -1;
+	dc.SelectFont(oldFont);
+
+	status.SetParts(panes, rights);
+	for (int i = 0; i < panes; i++)
+		status.SetText(i, texts[i]);
 }
 
 void CMainFrame::InitMenu(HMENU hMenu) {
@@ -122,6 +207,7 @@ LRESULT CMainFrame::OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPara
 	UpdateTabImages();
 
 	UpdateLayout();
+	UpdateStatusBar();
 	return 0;
 }
 

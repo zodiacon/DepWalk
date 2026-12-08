@@ -77,6 +77,9 @@ bool CView::ParseModules(PCWSTR path) {
 	tmi->Module = m;
 	m_TreeItems.insert({ hItem, std::move(tmi) });
 	MarkRepeatedNodes();
+	m_Summary.Path = fullpath;
+	m_Summary.Machine = machine;
+	BuildSummary();
 	m_Tree.Expand(m_Tree.GetRootItem(), TVE_EXPAND);
 	m_Tree.SelectItem(hItem);
 
@@ -497,6 +500,91 @@ LRESULT CView::OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl
 	m_Tree.SelectItem(hOriginal);
 	m_Tree.EnsureVisible(hOriginal);
 	m_Tree.SetFocus();
+	return 0;
+}
+
+CView::Summary const& CView::GetSummary() const {
+	return m_Summary;
+}
+
+void CView::BuildSummary() {
+	for (auto& m : m_Modules) {
+		if (m->IsApiSet)
+			m_Summary.ApiSets++;
+		else
+			m_Summary.Modules++;
+		if (m->Icon == IconMissing)
+			m_Summary.Missing++;
+	}
+	for (auto& [hItem, node] : m_TreeItems)
+		m_Summary.UnresolvedFunctions += node->MissingImports;
+}
+
+bool CView::IsProblemNode(HTREEITEM hItem) const {
+	auto it = m_TreeItems.find(hItem);
+	if (it == m_TreeItems.end())
+		return false;
+	auto& node = *it->second;
+	return node.MissingImports > 0 || (node.Module && node.Module->Icon == IconMissing);
+}
+
+HTREEITEM CView::NextItem(HTREEITEM hItem) const {
+	if (auto hChild = m_Tree.GetChildItem(hItem))
+		return hChild;
+	for (; hItem; hItem = m_Tree.GetParentItem(hItem))
+		if (auto hNext = m_Tree.GetNextSiblingItem(hItem))
+			return hNext;
+	return nullptr;
+}
+
+HTREEITEM CView::PreviousItem(HTREEITEM hItem) const {
+	auto hPrev = m_Tree.GetPrevSiblingItem(hItem);
+	if (!hPrev)
+		return m_Tree.GetParentItem(hItem);
+	// the previous sibling's last descendant
+	for (auto hChild = m_Tree.GetChildItem(hPrev); hChild; hChild = m_Tree.GetChildItem(hPrev)) {
+		hPrev = hChild;
+		while (auto hNext = m_Tree.GetNextSiblingItem(hPrev))
+			hPrev = hNext;
+	}
+	return hPrev;
+}
+
+HTREEITEM CView::LastItem() const {
+	// the last sibling at each level down
+	auto hItem = m_Tree.GetRootItem();
+	while (hItem) {
+		while (auto hNext = m_Tree.GetNextSiblingItem(hItem))
+			hItem = hNext;
+		auto hChild = m_Tree.GetChildItem(hItem);
+		if (!hChild)
+			break;
+		hItem = hChild;
+	}
+	return hItem;
+}
+
+LRESULT CView::OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	bool next = wID == ID_MODULE_NEXTPROBLEM;
+	auto hStart = m_Tree.GetSelectedItem();
+	if (!hStart)
+		hStart = m_Tree.GetRootItem();
+	// round the tree once, from the selected node
+	auto hItem = hStart;
+	for (size_t i = 0; hItem && i <= m_TreeItems.size(); i++) {
+		hItem = next ? NextItem(hItem) : PreviousItem(hItem);
+		if (!hItem)
+			hItem = next ? m_Tree.GetRootItem() : LastItem();
+		if (hItem == hStart)
+			break;
+		if (IsProblemNode(hItem)) {
+			m_Tree.SelectItem(hItem);
+			m_Tree.EnsureVisible(hItem);
+			m_Tree.SetFocus();
+			return 0;
+		}
+	}
+	::MessageBeep((UINT)-1);
 	return 0;
 }
 

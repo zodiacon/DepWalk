@@ -36,13 +36,15 @@
 #define ID_OPTIONS_FONT                 32782
 #define ID_OPTIONS_RESETFONT            32783
 #define ID_TREE_GOTOORIGINAL            32784
+#define ID_MODULE_NEXTPROBLEM           32785
+#define ID_MODULE_PREVIOUSPROBLEM       32786
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        217
-#define _APS_NEXT_COMMAND_VALUE         32785
+#define _APS_NEXT_COMMAND_VALUE         32787
 #define _APS_NEXT_CONTROL_VALUE         1003
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

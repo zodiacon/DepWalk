@@ -64,6 +64,17 @@ public:
 
 	bool ParseModules(PCWSTR path);
 	HICON GetMainIcon() const;
+
+	// what the status bar shows for the view
+	struct Summary {
+		std::wstring Path;
+		WORD Machine{ 0 };
+		int Modules{ 0 };				// files
+		int ApiSets{ 0 };
+		int Missing{ 0 };				// not found, of another architecture, or API sets the schema doesn't have
+		int UnresolvedFunctions{ 0 };	// imports their target module doesn't export, counted per importing node
+	};
+	Summary const& GetSummary() const;
 	CString GetColumnText(HWND h, int row, int col) const;
 	int GetRowImage(HWND h, int row, int col) const;
 	void OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew);
@@ -95,6 +106,8 @@ protected:
 		MESSAGE_HANDLER(WM_UPDATE_DPI, OnUpdateDpi)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
+		COMMAND_ID_HANDLER(ID_MODULE_NEXTPROBLEM, OnGoToProblem)
+		COMMAND_ID_HANDLER(ID_MODULE_PREVIOUSPROBLEM, OnGoToProblem)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnEditCopy)
 		CHAIN_MSG_MAP(BaseFrame)
 		CHAIN_MSG_MAP(CVirtualListView<CView>)
@@ -121,6 +134,13 @@ private:
 	void AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
 		std::vector<libpe::PEImportFunction> imports, bool delayLoad, int forwardDepth = 0);
 	void MarkRepeatedNodes();
+	void BuildSummary();
+	// a node the tree marks as an error: a missing module, or one with imports it doesn't export
+	bool IsProblemNode(HTREEITEM hItem) const;
+	// the item before or after hItem in the tree's order, expanded or not (nullptr past either end)
+	HTREEITEM NextItem(HTREEITEM hItem) const;
+	HTREEITEM PreviousItem(HTREEITEM hItem) const;
+	HTREEITEM LastItem() const;
 	// the node whose module is expanded elsewhere in the tree (nullptr: none, or it's the node itself)
 	HTREEITEM OriginalNode(HTREEITEM hItem) const;
 	ModuleInfo* ApiSetHostModule(PCWSTR apiSet, PCWSTR importer);
@@ -136,6 +156,7 @@ private:
 	LRESULT OnSetFocus(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnLocateModule(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnGoToOriginal(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
@@ -151,6 +172,7 @@ private:
 	std::wstring m_RootPath;
 	int m_RootImage{ -1 };
 	std::unique_ptr<ModuleResolver> m_Resolver;
+	Summary m_Summary;
 
 	struct Compare {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {

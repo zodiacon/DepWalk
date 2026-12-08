@@ -77,6 +77,9 @@ BEGIN
     BEGIN
         MENUITEM "&Locate in Module List",      ID_TREE_LOCATEMODULE
         MENUITEM "&Go to Original",             ID_TREE_GOTOORIGINAL
+        MENUITEM SEPARATOR
+        MENUITEM "&Next Problem\tF8",           ID_MODULE_NEXTPROBLEM
+        MENUITEM "&Previous Problem\tShift+F8", ID_MODULE_PREVIOUSPROBLEM
     END
     POPUP "&Tools"
     BEGIN
@@ -202,6 +205,8 @@ BEGIN
     VK_INSERT,      ID_EDIT_PASTE,          VIRTKEY, SHIFT
     VK_F6,          ID_NEXT_PANE,           VIRTKEY 
     VK_F6,          ID_PREV_PANE,           VIRTKEY, SHIFT
+    VK_F8,          ID_MODULE_NEXTPROBLEM,  VIRTKEY 
+    VK_F8,          ID_MODULE_PREVIOUSPROBLEM, VIRTKEY, SHIFT
 END
 
 
