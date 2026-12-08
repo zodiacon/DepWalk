@@ -175,14 +175,13 @@ IDI_REFRESH             ICON                    "res\\refresh.ico"
 // Dialog
 //
 
-IDD_SYSINFO DIALOGEX 0, 0, 400, 280
-STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
-CAPTION "System Information"
+IDD_INFOPAGE DIALOGEX 0, 0, 380, 230
+STYLE DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Page"
 FONT 9, "Segoe UI", 0, 0, 0x0
 BEGIN
-    CONTROL         "",IDC_INFOLIST,"SysListView32",LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,7,7,386,244
-    PUSHBUTTON      "&Copy",IDC_COPYINFO,7,259,50,14
-    DEFPUSHBUTTON   "Close",IDOK,343,259,50,14
+    CONTROL         "",IDC_INFOLIST,"SysListView32",LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,7,7,366,195
+    PUSHBUTTON      "&Copy All",IDC_COPYINFO,7,209,55,14
 END
 
 IDD_ABOUTBOX DIALOGEX 0, 0, 188, 81
@@ -255,8 +254,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,5,0,0
- PRODUCTVERSION 0,5,0,0
+ FILEVERSION 0,6,0,0
+ PRODUCTVERSION 0,6,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -273,12 +272,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Pavel Yosifovich"
             VALUE "FileDescription", "DepWalk - Dependency Walker Redux"
-            VALUE "FileVersion", "0.5.0.0"
+            VALUE "FileVersion", "0.6.0.0"
             VALUE "InternalName", "DepWalk"
             VALUE "LegalCopyright", "©2023-2026 Pavel Yosifovich"
             VALUE "OriginalFilename", "DepWalk.exe"
             VALUE "ProductName", "Dependencly Walker X"
-            VALUE "ProductVersion", "0.5.0.0"
+            VALUE "ProductVersion", "0.6.0.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -499,8 +499,13 @@ LRESULT CMainFrame::OnRefresh(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl
 }
 
 LRESULT CMainFrame::OnSystemInfo(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
-	CSystemInfoDlg dlg;
-	dlg.DoModal(m_hWnd);
+	CSystemInfoSheet sheet;
+	// the size it had when it last closed, for the DPI it had then
+	auto& settings = AppSettings::Get();
+	if (auto size = settings.GetInts(L"SystemInfoSize"); size.size() == 3 && size[0] > 0 && size[1] > 0)
+		sheet.SetSize(CSize(size[0], size[1]), size[2]);
+	sheet.DoModal(m_hWnd);
+	settings.SetInts(L"SystemInfoSize", { sheet.GetSize().cx, sheet.GetSize().cy, (int)sheet.GetSizeDpi() });
 	return 0;
 }
 

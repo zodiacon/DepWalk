@@ -3,7 +3,7 @@
 // Used by DepWalk.rc
 //
 #define IDD_ABOUTBOX                    100
-#define IDD_SYSINFO                     101
+#define IDD_INFOPAGE                    101
 #define IDR_MAINFRAME                   128
 #define IDI_DLL                         202
 #define IDI_FUNC_EXPORT                 203
