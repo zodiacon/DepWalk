@@ -20,6 +20,8 @@ public:
 	std::wstring const& GetPath() const;
 	uint32_t GetFileSize() const;
 
+	// libpe unmaps the file once it has parsed it (everything is parsed then, and copied): there's nothing to read
+	// from afterwards, and these read zeros (Read returns false). Use what the Get* methods of libpe return
 	bool Read(uint32_t offset, uint32_t size, void* buffer) const;
 	template<typename T>
 	T Read(uint32_t offset) const {

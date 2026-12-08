@@ -23,6 +23,7 @@ static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ ID_TREE_GOTOORIGINAL, IDI_GOTO },
 	{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
 	{ 0 },
+	{ ID_TREE_EXPANDALL, IDI_EXPAND },
 	{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
 	{ 0 },
 	{ ID_EDIT_FINDNEXT, IDI_FIND },
@@ -70,10 +71,11 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_TREE_GOTOORIGINAL, view && view->CanGoToOriginal());
 	UIEnable(ID_TREE_LOCATEMODULE, view && view->CanLocateModule());
 	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
+	UIEnable(ID_TREE_EXPANDALL, view != nullptr);
 	UIEnable(ID_FILE_SAVE, view != nullptr);
 	UIEnable(ID_VIEW_REFRESH, view != nullptr);
 	bool file = view && view->CanOpenModuleFile();
-	for (UINT id : { ID_MODULE_OPENFOLDER, ID_MODULE_PROPERTIES, ID_MODULE_COPYPATH })
+	for (UINT id : { ID_MODULE_OPENINNEWTAB, ID_MODULE_OPENFOLDER, ID_MODULE_PROPERTIES, ID_MODULE_COPYPATH })
 		UIEnable(id, file);
 	bool findText = view && m_FindBox.GetWindowTextLength() > 0;
 	UIEnable(ID_EDIT_FINDNEXT, findText);
@@ -329,6 +331,8 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_TREE_GOTOORIGINAL, IDI_GOTO },
 		{ ID_TREE_LOCATEMODULE, IDI_LOCATE },
 		{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
+		{ ID_TREE_EXPANDALL, IDI_EXPAND },
+		{ ID_MODULE_OPENINNEWTAB, IDI_OPEN },
 		{ ID_EDIT_FIND, IDI_FIND },
 		{ ID_MODULE_LOCATEINTREE, IDI_LOCATE },
 		{ ID_MODULE_OPENFOLDER, IDI_OPEN },
@@ -415,11 +419,13 @@ void CMainFrame::SetAlwaysOnTop(bool alwaysOnTop) {
 
 LRESULT CMainFrame::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& bHandled) {
 	// the views are destroyed after the frame: the active one's layout is the one kept
-	if (auto view = ActiveView())
-		view->SaveLayout();
+	if (!m_ReportMode) {
+		if (auto view = ActiveView())
+			view->SaveLayout();
+		AppSettings::Get().SaveWindowPosition(m_hWnd, L"MainWindow");
+		AppSettings::Get().Save();
+	}
 	CView::s_LayoutSaved = true;
-	AppSettings::Get().SaveWindowPosition(m_hWnd, L"MainWindow");
-	AppSettings::Get().Save();
 
 	// unregister message filtering and idle updates
 	CMessageLoop* pLoop = _Module.GetMessageLoop();
@@ -565,6 +571,8 @@ bool CMainFrame::OpenFile(PCWSTR path) {
 	CWaitCursor wait;
 	if (!pView->ParseModules(path)) {
 		pView->DestroyWindow();
+		if (m_ReportMode)
+			return false;
 		// a stale recent-files entry would just fail again
 		if (m_RecentFiles.RemoveFile(path)) {
 			AppSettings::Get().RecentFiles(m_RecentFiles.Files());
@@ -581,12 +589,37 @@ bool CMainFrame::OpenFile(PCWSTR path) {
 	CString title(path);
 	title = title.Mid(title.ReverseFind(L'\\') + 1);
 	m_view.AddPage(pView->m_hWnd, title, index, pView);
+	if (m_ReportMode)
+		return true;
 
 	m_RecentFiles.AddFile(path);
 	AppSettings::Get().RecentFiles(m_RecentFiles.Files());
 	UpdateRecentFilesMenu();
 
 	return true;
+}
+
+void CMainFrame::SetReportMode() {
+	ATLASSERT(!m_hWnd);
+	m_ReportMode = true;
+	CView::s_LayoutSaved = true;	// a view that fails to open saves its layout otherwise
+}
+
+int CMainFrame::WriteReport(PCWSTR file, PCWSTR output, std::wstring& message) {
+	if (!OpenFile(file) || !ActiveView()) {
+		message = std::format(L"Failed to open {}", file);
+		return 2;
+	}
+	auto view = ActiveView();
+	CString ext(::PathFindExtension(output));
+	if (!view->SaveReport(output, ext.CompareNoCase(L".csv") == 0)) {
+		message = std::format(L"Failed to write {}", output);
+		return 2;
+	}
+	auto& summary = view->GetSummary();
+	message = std::format(L"Wrote {}: {} modules, {} missing, {} unresolved function{}", output,
+		summary.Modules, summary.Missing, summary.UnresolvedFunctions, summary.UnresolvedFunctions == 1 ? L"" : L"s");
+	return summary.Missing || summary.UnresolvedFunctions ? 1 : 0;
 }
 
 void CMainFrame::UpdateRecentFilesMenu() {

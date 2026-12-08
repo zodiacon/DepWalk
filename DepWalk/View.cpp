@@ -11,6 +11,7 @@
 #include <ListViewhelper.h>
 #include <ClipboardHelper.h>
 #include <DbgHelp.h>
+#include <WTLHelper.h>
 
 #pragma comment(lib, "dbghelp")
 
@@ -23,6 +24,7 @@ const CView::ModuleColumn CView::s_ModuleColumns[] = {
 	{ L"Company", LVCFMT_LEFT, 170, ColumnType::Company },
 	{ L"Description", LVCFMT_LEFT, 220, ColumnType::Description },
 	{ L"Signer", LVCFMT_LEFT, 170, ColumnType::Signer },
+	{ L"Security Warnings", LVCFMT_LEFT, 220, ColumnType::Security },
 	{ L"File Size", LVCFMT_RIGHT, 100, ColumnType::FileSize },
 	{ L"File Time", LVCFMT_LEFT, 150, ColumnType::FileTime },
 	{ L"Link Time Stamp", LVCFMT_LEFT, 100, ColumnType::LinkTime },
@@ -386,6 +388,7 @@ CString CView::ModuleColumnText(ModuleInfo const& mi, ColumnType tag) {
 		case ColumnType::Description: return mi.GetVersion().Description.c_str();
 		case ColumnType::Signer:
 			return mi.FullPath.empty() || mi.IsApiSet ? L"" : mi.GetSignature().Text().c_str();
+		case ColumnType::Security: return mi.GetSecurityWarnings().c_str();
 	}
 	return CString();
 }
@@ -465,6 +468,8 @@ void CView::OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew) {
 	ATLASSERT(m_Tree.GetSelectedItem() == hNew);
 	UpdateUsedExports();
 	UpdateNodeRows();
+	auto node = SelectedNode();
+	ShowDetails(node ? node->Module : nullptr);
 	if (m_TreeItems.contains(hNew)) {
 		Sort(m_ExportsList);
 		Sort(m_ImportsList);
@@ -515,6 +520,7 @@ bool CView::OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt) {
 	menu.AppendMenu(MF_STRING, ID_TREE_LOCATEMODULE, L"&Locate in Module List");
 	if (OriginalNode(hItem))
 		menu.AppendMenu(MF_STRING, ID_TREE_GOTOORIGINAL, L"&Go to Original");
+	menu.AppendMenu(MF_STRING, ID_TREE_EXPANDALL, L"&Expand All");
 	menu.AppendMenu(MF_STRING, ID_TREE_COLLAPSEALL, L"Collapse &All");
 	menu.AppendMenu(MF_SEPARATOR);
 	AppendFileCommands(menu);
@@ -548,6 +554,13 @@ bool CView::OnRightClickList(HWND list, int row, int col, POINT const& pt) const
 	menu.TrackPopupMenu(TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, m_hWnd);
 
 	return true;
+}
+
+void CView::OnStateChanged(HWND list, int from, int to, UINT oldState, UINT newState) {
+	// the module list's row that becomes selected (a single row: a range is a multiple selection's)
+	if (list == m_ModuleList && from == to && from >= 0 && from < (int)m_ModuleRows.size() &&
+		(newState & LVIS_SELECTED) && !(oldState & LVIS_SELECTED))
+		ShowDetails(m_Modules[m_ModuleRows[from]].get());
 }
 
 bool CView::OnDoubleClickList(HWND list, int row, int /*col*/, POINT const& /*pt*/) {
@@ -603,6 +616,7 @@ void CView::ApplyFont() {
 	m_ModuleList.SetFont(s_Font);
 	m_ImportsList.SetFont(s_Font);
 	m_ExportsList.SetFont(s_Font);
+	m_DetailsList.SetFont(s_Font);
 }
 
 LRESULT CView::OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
@@ -780,6 +794,84 @@ LRESULT CView::OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*
 	return 0;
 }
 
+LRESULT CView::OnExpandAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto hRoot = m_Tree.GetRootItem();
+	if (!hRoot)
+		return 0;
+	CWaitCursor wait;
+	m_Tree.SetRedraw(FALSE);
+	// NextItem walks the collapsed nodes' children too, so every node with children opens
+	for (auto hItem = hRoot; hItem; hItem = NextItem(hItem))
+		if (m_Tree.GetChildItem(hItem))
+			m_Tree.Expand(hItem, TVE_EXPAND);
+	m_Tree.SetRedraw(TRUE);
+	if (auto hSelected = m_Tree.GetSelectedItem())
+		m_Tree.EnsureVisible(hSelected);
+	return 0;
+}
+
+LRESULT CView::OnOpenInNewTab(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (CanOpenModuleFile())
+		Frame()->OpenFile(CurrentModule()->FullPath.c_str());
+	return 0;
+}
+
+void CView::ShowDetails(ModuleInfo const* mi) {
+	if (mi == m_DetailsModule && (mi || m_DetailsList.GetItemCount() == 0))
+		return;
+	m_DetailsModule = mi;
+	CWaitCursor wait;	// the signature can take a moment to check
+	m_DetailsList.SetRedraw(FALSE);
+	m_DetailsList.DeleteAllItems();
+	if (mi) {
+		int row = 0;
+		for (auto& item : ModuleDetails(*mi)) {
+			LVITEM lvi{ LVIF_TEXT | LVIF_GROUPID };
+			lvi.iItem = row++;
+			lvi.pszText = const_cast<PWSTR>(item.Name.c_str());
+			lvi.iGroupId = (int)item.Group;
+			int index = m_DetailsList.InsertItem(&lvi);
+			m_DetailsList.SetItemText(index, 1, item.Value.c_str());
+		}
+		// the names as wide as the widest (or the header); the values as wide as theirs
+		m_DetailsList.SetColumnWidth(0, LVSCW_AUTOSIZE);
+		int width = m_DetailsList.GetColumnWidth(0);
+		m_DetailsList.SetColumnWidth(0, (std::max)(width + DpiHelper::Scale(12, m_hWnd), DpiHelper::Scale(100, m_hWnd)));
+		m_DetailsList.SetColumnWidth(1, LVSCW_AUTOSIZE);
+		m_DetailsList.SetColumnWidth(1, (std::max)(m_DetailsList.GetColumnWidth(1) + DpiHelper::Scale(12, m_hWnd), DpiHelper::Scale(100, m_hWnd)));
+	}
+	m_DetailsList.SetRedraw(TRUE);
+}
+
+LRESULT CView::OnDetailsCustomDraw(int /*idCtrl*/, LPNMHDR pnmh, BOOL& bHandled) {
+	auto cd = reinterpret_cast<NMLVCUSTOMDRAW*>(pnmh);
+	if (!WTLHelper::IsDarkMode() || cd->dwItemType != LVCDI_GROUP || cd->nmcd.dwDrawStage != CDDS_PREPAINT ||
+		cd->nmcd.dwItemSpec >= (DWORD_PTR)DetailGroup::Count) {
+		bHandled = FALSE;
+		return CDRF_DODEFAULT;
+	}
+	// as the light header: the name in an accent color, then a line to the right edge
+	CDCHandle dc(cd->nmcd.hdc);
+	CRect rc(cd->rcText);
+	dc.FillSolidRect(&rc, m_DetailsList.GetBkColor());
+	auto name = DetailGroupName(DetailGroup(cd->nmcd.dwItemSpec));
+	auto oldFont = dc.SelectFont(m_DetailsList.GetFont());
+	dc.SetBkMode(TRANSPARENT);
+	dc.SetTextColor(RGB(0x60, 0xB0, 0xF0));
+	CRect rcName(rc);
+	rcName.left += DpiHelper::Scale(10, m_hWnd);
+	dc.DrawText(name, -1, &rcName, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_CALCRECT);
+	rcName.top = rc.top;
+	rcName.bottom = rc.bottom;
+	dc.DrawText(name, -1, &rcName, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+	dc.SelectFont(oldFont);
+	int y = (rc.top + rc.bottom) / 2;
+	CRect line(rcName.right + DpiHelper::Scale(6, m_hWnd), y, rc.right - DpiHelper::Scale(6, m_hWnd), y + 1);
+	if (line.right > line.left)
+		dc.FillSolidRect(&line, RGB(0x50, 0x50, 0x50));
+	return CDRF_SKIPDEFAULT;
+}
+
 void CView::MarkRepeatedNodes() {
 	for (auto& [hItem, node] : m_TreeItems) {
 		bool repeated = OriginalNode(hItem) != nullptr;
@@ -803,6 +895,8 @@ void CView::CopySelected() const {
 		text = ListViewHelper::GetSelectedRowsAsString(m_ImportsList);
 	else if (focus == m_ExportsList.m_hWnd)
 		text = ListViewHelper::GetSelectedRowsAsString(m_ExportsList);
+	else if (focus == m_DetailsList.m_hWnd)
+		text = ListViewHelper::GetSelectedRowsAsString(m_DetailsList);
 
 	if (!text.IsEmpty())
 		ClipboardHelper::CopyText(m_hWnd, text);
@@ -835,6 +929,7 @@ void CView::DoSort(SortInfo const* si) {
 				case ColumnType::Description: return SortHelper::Sort(m1->GetVersion().Description, m2->GetVersion().Description, asc);
 				case ColumnType::Signer:
 					return SortHelper::Sort(ModuleColumnText(*m1, tag), ModuleColumnText(*m2, tag), asc);
+				case ColumnType::Security: return SortHelper::Sort(m1->GetSecurityWarnings(), m2->GetSecurityWarnings(), asc);
 			}
 			return false;
 		};
@@ -1104,14 +1199,31 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	m_VSplitter.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
 	m_HSplitter.Create(m_VSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
 
-	m_ModuleList.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
+	m_BottomSplitter.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
+	m_ModuleList.Create(m_BottomSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
 		LVS_OWNERDATA | LVS_REPORT | LVS_SHAREIMAGELISTS);
 	m_ModuleList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
 
 	m_Tree.Create(m_VSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS);
 	m_Tree.SetExtendedStyle(TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
 
-	m_MainSplitter.SetSplitterPanes(m_VSplitter, m_ModuleList);
+	// the selected module's details, beside the module list
+	m_DetailsList.Create(m_BottomSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
+		LVS_REPORT | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS, 0, IDC_DETAILS);
+	m_DetailsList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
+	m_DetailsList.InsertColumn(0, L"Item", LVCFMT_LEFT, DpiHelper::Scale(150, m_hWnd));
+	m_DetailsList.InsertColumn(1, L"Value", LVCFMT_LEFT, DpiHelper::Scale(300, m_hWnd));
+	m_DetailsList.EnableGroupView(TRUE);
+	for (int i = 0; i < (int)DetailGroup::Count; i++) {
+		LVGROUP group{ sizeof(group), LVGF_HEADER | LVGF_GROUPID };
+		group.pszHeader = const_cast<PWSTR>(DetailGroupName(DetailGroup(i)));
+		group.iGroupId = i;
+		m_DetailsList.InsertGroup(-1, &group);
+	}
+	m_BottomSplitter.SetSplitterPanes(m_ModuleList, m_DetailsList);
+	m_BottomSplitter.SetSplitterPosPct(65);
+
+	m_MainSplitter.SetSplitterPanes(m_VSplitter, m_BottomSplitter);
 	m_MainSplitter.SetSplitterPosPct(65);
 	m_VSplitter.SetSplitterPanes(m_Tree, m_HSplitter);
 	m_VSplitter.SetSplitterPosPct(30);
@@ -1240,6 +1352,18 @@ VersionDetails const& ModuleInfo::GetVersion() const {
 	if (!m_Version)
 		m_Version = FullPath.empty() || IsApiSet ? VersionDetails{} : ReadVersionDetails(FullPath);
 	return *m_Version;
+}
+
+ImageSecurity const& ModuleInfo::GetImageSecurity() const {
+	if (!m_Security)
+		m_Security = IsApiSet || FullPath.empty() || !PE->IsLoaded() ? ImageSecurity{} : ReadImageSecurity(PE);
+	return *m_Security;
+}
+
+std::wstring const& ModuleInfo::GetSecurityWarnings() const {
+	if (!m_SecurityWarnings)
+		m_SecurityWarnings = SecurityWarnings(*this);
+	return *m_SecurityWarnings;
 }
 
 SignatureDetails const& ModuleInfo::GetSignature() const {
@@ -1403,6 +1527,18 @@ std::wstring CView::TextReport() const {
 	if (!problems)
 		out += L"None\r\n";
 
+	// what the Security Warnings column says, for the modules it says something about
+	out += L"\r\nSecurity warnings\r\n-----------------\r\n";
+	bool warnings = false;
+	for (auto& mi : m_Modules) {
+		if (auto& text = mi->GetSecurityWarnings(); !text.empty()) {
+			out += std::format(L"{}: {}\r\n    {}\r\n", mi->Name, text, mi->FullPath);
+			warnings = true;
+		}
+	}
+	if (!warnings)
+		out += L"None\r\n";
+
 	out += L"\r\nDependency tree\r\n---------------\r\n";
 	WriteTreeReport(out, m_Tree.GetRootItem(), 0);
 
@@ -1440,10 +1576,11 @@ std::wstring CView::TextReport() const {
 //
 void CView::SaveLayout() const {
 	auto& settings = AppSettings::Get();
-	int positions[] = { m_MainSplitter.GetSplitterPosPct(), m_VSplitter.GetSplitterPosPct(), m_HSplitter.GetSplitterPosPct() };
+	int positions[] = { m_MainSplitter.GetSplitterPosPct(), m_VSplitter.GetSplitterPosPct(), m_HSplitter.GetSplitterPosPct(),
+		m_BottomSplitter.GetSplitterPosPct() };
 	// -1: the view was never laid out
 	if (std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; }))
-		settings.SetInts(L"Splitters", { positions[0], positions[1], positions[2] });
+		settings.SetInts(L"Splitters", { positions[0], positions[1], positions[2], positions[3] });
 
 	UINT dpi = DpiHelper::GetDpi(m_hWnd);
 	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList }, { L"ExportColumns", &m_ExportsList } }) {
@@ -1461,11 +1598,14 @@ void CView::SaveLayout() const {
 
 void CView::ApplyLayout() {
 	auto& settings = AppSettings::Get();
-	if (auto positions = settings.GetInts(L"Splitters"); positions.size() == 3 &&
+	// three before the details pane, four since
+	if (auto positions = settings.GetInts(L"Splitters"); (positions.size() == 3 || positions.size() == 4) &&
 		std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; })) {
 		m_MainSplitter.SetSplitterPosPct(positions[0]);
 		m_VSplitter.SetSplitterPosPct(positions[1]);
 		m_HSplitter.SetSplitterPosPct(positions[2]);
+		if (positions.size() == 4)
+			m_BottomSplitter.SetSplitterPosPct(positions[3]);
 	}
 
 	UINT dpi = DpiHelper::GetDpi(m_hWnd);
@@ -1508,6 +1648,7 @@ bool CView::CanOpenModuleFile() const {
 
 void CView::AppendFileCommands(CMenu& menu) const {
 	UINT flags = MF_STRING | (CanOpenModuleFile() ? 0 : MF_GRAYED);
+	menu.AppendMenu(flags, ID_MODULE_OPENINNEWTAB, L"Open in &New Tab");
 	menu.AppendMenu(flags, ID_MODULE_OPENFOLDER, L"Open Containing &Folder");
 	menu.AppendMenu(flags, ID_MODULE_PROPERTIES, L"P&roperties\tAlt+Enter");
 	menu.AppendMenu(flags, ID_MODULE_COPYPATH, L"Copy Full &Path");
@@ -1552,6 +1693,7 @@ bool CView::Refresh() {
 	CWaitCursor wait;
 	// the tree goes first: deleting it changes the selection, and that reads the nodes' data
 	m_Tree.DeleteAllItems();
+	ShowDetails(nullptr);
 	m_TreeItems.clear();
 	m_ModulesMap.clear();
 	m_HostModules.clear();

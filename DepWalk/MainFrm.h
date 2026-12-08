@@ -50,6 +50,8 @@ public:
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_TREE_EXPANDALL, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_MODULE_OPENINNEWTAB, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_OPENFOLDER, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnForwardToView)
@@ -85,8 +87,14 @@ public:
 		CHAIN_MSG_MAP(CFrameWindowImpl<CMainFrame>)
 	END_MSG_MAP()
 
-	// opens a tab for the file; on failure tells the user why and returns false
-	bool OpenFile(PCWSTR path);
+	bool OpenFile(PCWSTR path) override;
+
+	// for a report from the command line: set before the frame is made, which then stays hidden, saves no settings,
+	// doesn't add files to the recent ones and shows no message boxes
+	void SetReportMode();
+	// opens file and writes its report to output (CSV for a .csv file); returns the process's exit code
+	// (0: no problems, 1: missing modules or functions, 2: it failed) and what to tell the user in message
+	int WriteReport(PCWSTR file, PCWSTR output, std::wstring& message);
 
 private:
 	void InitMenu(HMENU hMenu) override;
@@ -102,6 +110,8 @@ private:
 	void ApplyFont(LOGFONT const& lf);
 	void UpdateToolBarBand();
 	void UpdateTabImages();
+
+	bool m_ReportMode{ false };
 
 	// Handler prototypes (uncomment arguments if needed):
 	//	LRESULT MessageHandler(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/)

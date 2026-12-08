@@ -9,4 +9,6 @@ struct IMainFrame {
 	virtual void InitMenu(HMENU) = 0;
 	// empties the find box, so the views' lists show every row
 	virtual void ClearFind() = 0;
+	// opens a tab for the file; on failure tells the user why and returns false
+	virtual bool OpenFile(PCWSTR path) = 0;
 };

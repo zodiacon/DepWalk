@@ -28,7 +28,13 @@ PEFile::operator bool() const {
 }
 
 bool PEFile::Read(uint32_t offset, uint32_t size, void* buffer) const {
-	memcpy(buffer, (PBYTE)m_pe->GetBaseAddr() + offset, size);
+	// offsets come from the file itself: one past its end reads nothing (zeros)
+	auto base = (PBYTE)m_pe->GetBaseAddr();
+	if (!base || ULONGLONG(offset) + size > m_pe->GetDataSize()) {
+		memset(buffer, 0, size);
+		return false;
+	}
+	memcpy(buffer, base + offset, size);
 	return true;
 }
 

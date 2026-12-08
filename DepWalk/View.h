@@ -9,6 +9,7 @@
 #include <PEFile.h>
 #include "ModuleResolver.h"
 #include "FileDetails.h"
+#include "ModuleDetails.h"
 #include <unordered_set>
 #include <functional>
 
@@ -39,8 +40,13 @@ struct ModuleInfo {
 	// read on first use (empty for API sets and modules that weren't found)
 	VersionDetails const& GetVersion() const;
 	SignatureDetails const& GetSignature() const;
+	ImageSecurity const& GetImageSecurity() const;
+	// what SecurityWarnings says, read once
+	std::wstring const& GetSecurityWarnings() const;
 
 private:
+	mutable std::optional<ImageSecurity> m_Security;
+	mutable std::optional<std::wstring> m_SecurityWarnings;
 	mutable std::optional<VersionDetails> m_Version;
 	mutable std::optional<SignatureDetails> m_Signature;
 	mutable CString m_FileTimeAsString;
@@ -108,6 +114,7 @@ public:
 	bool OnTreeRightClick(HWND tree, HTREEITEM hItem, POINT const& pt);
 	bool OnRightClickList(HWND list, int row, int col, POINT const& pt) const;
 	bool OnDoubleClickList(HWND list, int row, int col, POINT const& pt);
+	void OnStateChanged(HWND list, int from, int to, UINT oldState, UINT newState);
 	void DoSort(SortInfo const* si);
 	void CopySelected() const;
 
@@ -135,6 +142,9 @@ protected:
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnCollapseAll)
+		COMMAND_ID_HANDLER(ID_TREE_EXPANDALL, OnExpandAll)
+		COMMAND_ID_HANDLER(ID_MODULE_OPENINNEWTAB, OnOpenInNewTab)
+		NOTIFY_HANDLER(IDC_DETAILS, NM_CUSTOMDRAW, OnDetailsCustomDraw)
 		COMMAND_ID_HANDLER(ID_MODULE_LOCATEINTREE, OnLocateInTree)
 		COMMAND_ID_HANDLER(ID_MODULE_OPENFOLDER, OnOpenFolder)
 		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnProperties)
@@ -156,7 +166,7 @@ private:
 	enum class ColumnType {
 		Name, Path, FileTime, LinkTime, FileSize, LinkChecksum, Arch, Subsystem, ImageBase, OSVersion, ApiSetHost,
 		Hint, Ordinal, UndecoratedName, ForwardedName, RVA, NameRVA,
-		FileVersion, ProductVersion, Company, Description, Signer,
+		FileVersion, ProductVersion, Company, Description, Signer, Security,
 	};
 	// the module list's columns, which the CSV report has too
 	struct ModuleColumn {
@@ -181,6 +191,8 @@ private:
 	// the file commands, for the menus that offer them
 	void AppendFileCommands(CMenu& menu) const;
 	void ApplyLayout();
+	// the details pane shows mi (nullptr: nothing); the tree's selected node, or the module list's selected row
+	void ShowDetails(ModuleInfo const* mi);
 
 	std::pair<HTREEITEM, ModuleInfo*> ParsePE(PCWSTR name, HTREEITEM hParent, int icon = -1, ModuleInfo const* importer = nullptr);
 	void BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const;
@@ -223,15 +235,21 @@ private:
 	LRESULT OnProperties(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnCopyPath(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnExpandAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnOpenInNewTab(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	// dark mode doesn't theme a list view's group headers
+	LRESULT OnDetailsCustomDraw(int /*idCtrl*/, LPNMHDR pnmh, BOOL& bHandled);
 	LRESULT OnGoToProblem(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 
 	CListViewCtrl m_ModuleList, m_ImportsList, m_ExportsList;
+	CListViewCtrl m_DetailsList;	// not virtual: a module's details, in groups (DetailGroup)
+	ModuleInfo const* m_DetailsModule{ nullptr };
 	CTreeViewCtrl m_Tree;
 	CCustomHorSplitterWindow m_HSplitter, m_MainSplitter;
-	CCustomSplitterWindow m_VSplitter;
+	CCustomSplitterWindow m_VSplitter, m_BottomSplitter;
 	inline static CFont s_Font;
 	inline static CFont s_OldFont;	// the font before the last change, kept until the views have the new one
 	// the views own their image lists (the controls share them): 16x16 icons at 96 DPI, made again for a new DPI

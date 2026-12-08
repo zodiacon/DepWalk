@@ -82,8 +82,10 @@ BEGIN
     BEGIN
         MENUITEM "&Locate in Module List",      ID_TREE_LOCATEMODULE
         MENUITEM "&Go to Original",             ID_TREE_GOTOORIGINAL
+        MENUITEM "&Expand All",                 ID_TREE_EXPANDALL
         MENUITEM "&Collapse All",               ID_TREE_COLLAPSEALL
         MENUITEM SEPARATOR
+        MENUITEM "Open in &New Tab",            ID_MODULE_OPENINNEWTAB
         MENUITEM "Open Containing &Folder",     ID_MODULE_OPENFOLDER
         MENUITEM "P&roperties\tAlt+Enter",     ID_MODULE_PROPERTIES
         MENUITEM "Copy Full P&ath",             ID_MODULE_COPYPATH
@@ -168,6 +170,8 @@ IDI_COLLAPSE            ICON                    "res\\Collapse.ico"
 IDI_FIND                ICON                    "res\\Find.ico"
 
 IDI_REFRESH             ICON                    "res\\refresh.ico"
+
+IDI_EXPAND              ICON                    "res\\Expand.ico"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -315,6 +319,8 @@ BEGIN
     ID_MODULE_NEXTPROBLEM   "Select the next missing module or module with missing imports\nNext Problem (F8)"
     ID_MODULE_PREVIOUSPROBLEM "Select the previous missing module or module with missing imports\nPrevious Problem (Shift+F8)"
     ID_TREE_COLLAPSEALL     "Collapse the dependency tree to the opened file's imports\nCollapse All"
+    ID_TREE_EXPANDALL       "Expand every node of the dependency tree\nExpand All"
+    ID_MODULE_OPENINNEWTAB  "Open the module in a tab of its own, as the root of its dependency tree\nOpen in New Tab"
     ID_MODULE_OPENFOLDER    "Open an Explorer window on the module's folder, with the file selected\nOpen Containing Folder"
     ID_MODULE_PROPERTIES    "Show the module file's properties\nProperties (Alt+Enter)"
     ID_MODULE_COPYPATH      "Copy the module's full path\nCopy Full Path"
