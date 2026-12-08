@@ -12,56 +12,8 @@
 #endif
 
 namespace {
-	// the optional header's fields that are the same in both formats, and the ones that differ in size
-	struct OptionalHeader {
-		bool Is64;
-		WORD Magic;
-		BYTE LinkerMajor, LinkerMinor;
-		DWORD SizeOfCode;
-		DWORD EntryPoint;
-		ULONGLONG ImageBase;
-		DWORD SectionAlignment, FileAlignment;
-		WORD OsMajor, OsMinor, ImageMajor, ImageMinor, SubsystemMajor, SubsystemMinor;
-		DWORD SizeOfImage, SizeOfHeaders, CheckSum;
-		WORD Subsystem, DllCharacteristics;
-		IMAGE_FILE_HEADER File;
-	};
-
-	std::optional<OptionalHeader> ReadHeaders(PEFile const& pe) {
-		if (!pe || !pe->IsLoaded())
-			return {};
-		auto nt = pe->GetNTHeader();
-		if (!nt)
-			return {};
-		OptionalHeader h{};
-		h.Is64 = pe->GetFileInfo()->IsPE64;
-		h.File = nt->NTHdr32.FileHeader;	// the same in both
-		auto copy = [&](auto const& oh) {
-			h.Magic = oh.Magic;
-			h.LinkerMajor = oh.MajorLinkerVersion;
-			h.LinkerMinor = oh.MinorLinkerVersion;
-			h.SizeOfCode = oh.SizeOfCode;
-			h.EntryPoint = oh.AddressOfEntryPoint;
-			h.ImageBase = oh.ImageBase;
-			h.SectionAlignment = oh.SectionAlignment;
-			h.FileAlignment = oh.FileAlignment;
-			h.OsMajor = oh.MajorOperatingSystemVersion;
-			h.OsMinor = oh.MinorOperatingSystemVersion;
-			h.ImageMajor = oh.MajorImageVersion;
-			h.ImageMinor = oh.MinorImageVersion;
-			h.SubsystemMajor = oh.MajorSubsystemVersion;
-			h.SubsystemMinor = oh.MinorSubsystemVersion;
-			h.SizeOfImage = oh.SizeOfImage;
-			h.SizeOfHeaders = oh.SizeOfHeaders;
-			h.CheckSum = oh.CheckSum;
-			h.Subsystem = oh.Subsystem;
-			h.DllCharacteristics = oh.DllCharacteristics;
-		};
-		if (h.Is64)
-			copy(nt->NTHdr64.OptionalHeader);
-		else
-			copy(nt->NTHdr32.OptionalHeader);
-		return h;
+	PEHeaders const* ReadHeaders(PEFile const& pe) {
+		return pe.IsLoaded() ? &pe.GetHeaders() : nullptr;
 	}
 
 	std::wstring Hex(ULONGLONG value) {
@@ -121,20 +73,11 @@ namespace {
 		return it == names.end() ? std::format(L"#{}", id) : it->second;
 	}
 
-	//
 	// the resource directory's types and how many resources each has
-	// (libpe parsed them when it loaded the file: it doesn't keep the file mapped)
-	//
 	std::vector<std::pair<std::wstring, int>> ResourceTypes(PEFile const& pe) {
 		std::vector<std::pair<std::wstring, int>> types;
-		auto root = pe->GetResources();
-		if (!root)
-			return types;
-		for (auto& type : root->ResData) {
-			auto& entry = type.ResDirEntry;
-			auto name = entry.NameIsString ? type.ResName : ResourceTypeName(entry.Id);
-			types.emplace_back(std::move(name), entry.DataIsDirectory ? (int)type.ResLvL2.ResData.size() : 1);
-		}
+		for (auto& type : pe.GetResourceTypes())
+			types.emplace_back(type.Name.empty() ? ResourceTypeName(type.Id) : type.Name, type.Count);
 		return types;
 	}
 
@@ -160,22 +103,18 @@ ImageSecurity ReadImageSecurity(PEFile const& pe) {
 	security.Dep = h->Is64 || (dll & IMAGE_DLLCHARACTERISTICS_NX_COMPAT);
 	security.ForceIntegrity = (dll & IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY) != 0;
 	security.ResourceOnly = h->EntryPoint == 0 && h->SizeOfCode == 0;
-	security.Managed = pe->GetCOMDescriptor() != nullptr;
+	security.Managed = pe.GetClrHeader().has_value();
 
-	auto config = pe->GetLoadConfig();
-	DWORD guardFlags = 0;
-	if (config)
-		guardFlags = h->Is64 ? config->LCD64.GuardFlags : config->LCD32.GuardFlags;
+	auto& config = pe.GetLoadConfig();
+	DWORD guardFlags = config ? config->GuardFlags : 0;
 	security.Cfg = (dll & IMAGE_DLLCHARACTERISTICS_GUARD_CF) && (guardFlags & IMAGE_GUARD_CF_INSTRUMENTED);
 
-	if (auto debug = pe->GetDebug()) {
-		for (auto& entry : *debug)
-			if (entry.DebugDir.Type == IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS && entry.DebugDir.SizeOfData >= sizeof(DWORD))
-				security.Cet = (entry.DebugHdrInfo.Header[0] & IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT) != 0;
-	}
+	for (auto& entry : pe.GetDebugEntries())
+		if (entry.Type == IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS)
+			security.Cet = (entry.ExDllCharacteristics & IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT) != 0;
 
 	if (h->File.Machine == IMAGE_FILE_MACHINE_I386)
-		security.SafeSeh = (dll & IMAGE_DLLCHARACTERISTICS_NO_SEH) || (config && config->LCD32.SEHandlerTable && config->LCD32.SEHandlerCount);
+		security.SafeSeh = (dll & IMAGE_DLLCHARACTERISTICS_NO_SEH) || (config && config->SEHandlerTable && config->SEHandlerCount);
 	return security;
 }
 
@@ -218,7 +157,7 @@ bool IsFolderWritableByUsers(std::wstring const& folder) {
 }
 
 std::wstring SecurityWarnings(ModuleInfo const& mi) {
-	if (mi.IsApiSet || mi.FullPath.empty() || !mi.PE || !mi.PE->IsLoaded())
+	if (mi.IsApiSet || mi.FullPath.empty() || !mi.PE || !mi.PE.IsLoaded())
 		return {};
 	auto& security = mi.GetImageSecurity();
 	if (!security.Valid)
@@ -268,7 +207,7 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 		add(File, L"Host", mi.ApiSetHost);
 		return items;
 	}
-	if (mi.FullPath.empty() || !mi.PE || !mi.PE->IsLoaded()) {
+	if (mi.FullPath.empty() || !mi.PE || !mi.PE.IsLoaded()) {
 		add(File, L"Status", mi.MachineMismatch ? L"Found only for another architecture" : L"Not found");
 		if (!mi.FullPath.empty())
 			add(File, L"Path", mi.FullPath);
@@ -321,9 +260,9 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 		{ IMAGE_DLLCHARACTERISTICS_NO_BIND, L"No bind" }, { IMAGE_DLLCHARACTERISTICS_APPCONTAINER, L"AppContainer" },
 		{ IMAGE_DLLCHARACTERISTICS_WDM_DRIVER, L"WDM driver" }, { IMAGE_DLLCHARACTERISTICS_GUARD_CF, L"Guard CF" },
 		{ IMAGE_DLLCHARACTERISTICS_TERMINAL_SERVER_AWARE, L"Terminal server aware" } })));
-	if (auto clr = pe->GetCOMDescriptor())
-		add(Image, L".NET", std::format(L"Yes (runtime {}.{}{})", clr->CorHdr.MajorRuntimeVersion, clr->CorHdr.MinorRuntimeVersion,
-			(clr->CorHdr.Flags & COMIMAGE_FLAGS_ILONLY) ? L", IL only" : L""));
+	if (auto& clr = pe.GetClrHeader())
+		add(Image, L".NET", std::format(L"Yes (runtime {}.{}{})", clr->MajorRuntimeVersion, clr->MinorRuntimeVersion,
+			(clr->Flags & COMIMAGE_FLAGS_ILONLY) ? L", IL only" : L""));
 
 	// security
 	auto& security = mi.GetImageSecurity();
@@ -344,52 +283,43 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 	add(Security, L"Warnings", warnings.empty() ? L"(none)" : warnings);
 
 	// debug information
-	if (auto debug = pe->GetDebug()) {
-		for (auto& entry : *debug) {
-			auto& header = entry.DebugHdrInfo.Header;
-			if (entry.DebugDir.Type == IMAGE_DEBUG_TYPE_CODEVIEW && header[0] == 0x53445352) {	// "RSDS": PDB 7.0
-				add(Debug, L"PDB", Widen(entry.DebugHdrInfo.PDBName));
-				auto& guid = *reinterpret_cast<GUID const*>(&header[1]);
-				WCHAR text[64];
-				::StringFromGUID2(guid, text, _countof(text));
-				add(Debug, L"PDB GUID and age", std::format(L"{} {}", text, header[5]));
-			}
-			else if (entry.DebugDir.Type == IMAGE_DEBUG_TYPE_REPRO) {
-				add(Debug, L"Reproducible build", L"Yes");
-			}
+	for (auto& entry : pe.GetDebugEntries()) {
+		if (entry.PdbGuid) {	// a PDB 7.0 ("RSDS") record
+			add(Debug, L"PDB", Widen(entry.PdbPath));
+			WCHAR text[64];
+			::StringFromGUID2(*entry.PdbGuid, text, _countof(text));
+			add(Debug, L"PDB GUID and age", std::format(L"{} {}", text, entry.PdbAge));
+		}
+		else if (entry.Type == IMAGE_DEBUG_TYPE_REPRO) {
+			add(Debug, L"Reproducible build", L"Yes");
 		}
 	}
 
 	// sections
-	if (auto sections = pe->GetSecHeaders()) {
-		for (auto& section : *sections) {
-			auto& s = section.SecHdr;
-			std::wstring access;
-			access += (s.Characteristics & IMAGE_SCN_MEM_READ) ? L'R' : L'-';
-			access += (s.Characteristics & IMAGE_SCN_MEM_WRITE) ? L'W' : L'-';
-			access += (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) ? L'X' : L'-';
-			PCWSTR content = (s.Characteristics & IMAGE_SCN_CNT_CODE) ? L"code" :
-				(s.Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) ? L"uninitialized data" :
-				(s.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) ? L"data" : L"";
-			auto name = Widen(section.SectionName.empty() ? std::string((char const*)s.Name, strnlen((char const*)s.Name, 8)) : section.SectionName);
-			add(Sections, name, std::format(L"RVA {}, size {}, {}{}{}", Hex(s.VirtualAddress), Hex(s.Misc.VirtualSize), access,
-				*content ? L", " : L"", content));
-		}
+	for (auto& s : pe.GetSections()) {
+		std::wstring access;
+		access += (s.Characteristics & IMAGE_SCN_MEM_READ) ? L'R' : L'-';
+		access += (s.Characteristics & IMAGE_SCN_MEM_WRITE) ? L'W' : L'-';
+		access += (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) ? L'X' : L'-';
+		PCWSTR content = (s.Characteristics & IMAGE_SCN_CNT_CODE) ? L"code" :
+			(s.Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) ? L"uninitialized data" :
+			(s.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) ? L"data" : L"";
+		add(Sections, Widen(s.Name), std::format(L"RVA {}, size {}, {}{}{}", Hex(s.VirtualAddress), Hex(s.VirtualSize), access,
+			*content ? L", " : L"", content));
 	}
 
 	// data directories that are there
-	if (auto dirs = pe->GetDataDirs()) {
-		for (size_t i = 0; i < dirs->size() && i < _countof(s_DirectoryNames); i++) {
-			auto& dir = (*dirs)[i];
-			if (dir.DataDir.VirtualAddress == 0 && dir.DataDir.Size == 0)
-				continue;
-			// the certificates' address is a file offset: they aren't mapped
-			auto value = std::format(L"{} {}, size {}", i == IMAGE_DIRECTORY_ENTRY_SECURITY ? L"Offset" : L"RVA",
-				Hex(dir.DataDir.VirtualAddress), Hex(dir.DataDir.Size));
-			if (!dir.Section.empty())
-				value += L" (" + Widen(dir.Section) + L")";
-			add(Directories, s_DirectoryNames[i], value);
-		}
+	auto& dirs = pe.GetDataDirectories();
+	for (size_t i = 0; i < dirs.size() && i < _countof(s_DirectoryNames); i++) {
+		auto& dir = dirs[i];
+		if (dir.VirtualAddress == 0 && dir.Size == 0)
+			continue;
+		// the certificates' address is a file offset: they aren't mapped
+		auto value = std::format(L"{} {}, size {}", i == IMAGE_DIRECTORY_ENTRY_SECURITY ? L"Offset" : L"RVA",
+			Hex(dir.VirtualAddress), Hex(dir.Size));
+		if (!dir.Section.empty())
+			value += L" (" + Widen(dir.Section) + L")";
+		add(Directories, s_DirectoryNames[i], value);
 	}
 
 	for (auto& [type, count] : ResourceTypes(pe))

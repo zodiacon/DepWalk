@@ -63,13 +63,11 @@ bool CView::ParseModules(PCWSTR path) {
 		PEFile pe;
 		if (!pe.Open(fullpath))
 			return false;
-		auto nt = pe->GetNTHeader();
-		machine = nt->NTHdr32.FileHeader.Machine;	// same offset in both header formats
-		auto subsystem = pe->GetFileInfo()->IsPE64 ? nt->NTHdr64.OptionalHeader.Subsystem : nt->NTHdr32.OptionalHeader.Subsystem;
-		if (subsystem == IMAGE_SUBSYSTEM_NATIVE) {
+		machine = pe.GetHeaders().File.Machine;
+		if (pe.GetHeaders().Subsystem == IMAGE_SUBSYSTEM_NATIVE) {
 			// native user-mode images (smss.exe, autochk.exe) import ntdll; drivers and the kernel can't
-			auto imports = pe->GetImport();
-			kernelMode = imports && !imports->empty() && std::ranges::none_of(*imports,
+			auto& imports = pe.GetImports();
+			kernelMode = !imports.empty() && std::ranges::none_of(imports,
 				[](auto& lib) { return _stricmp(lib.ModuleName.c_str(), "ntdll.dll") == 0; });
 		}
 	}
@@ -243,16 +241,6 @@ void CView::AddTreeOverlays(CImageList& images, int size) {
 	bases.Destroy();
 }
 
-std::optional<WORD> CView::ImportOrdinal(libpe::PEImportFunction const& func, bool is64) {
-	if (is64) {
-		if (IMAGE_SNAP_BY_ORDINAL64(func.unThunk.Thunk64.u1.Ordinal))
-			return (WORD)IMAGE_ORDINAL64(func.unThunk.Thunk64.u1.Ordinal);
-	}
-	else if (IMAGE_SNAP_BY_ORDINAL32(func.unThunk.Thunk32.u1.Ordinal))
-		return (WORD)IMAGE_ORDINAL32(func.unThunk.Thunk32.u1.Ordinal);
-	return std::nullopt;
-}
-
 PCWSTR CView::MachineTypeToString(WORD type) {
 	switch (type) {
 		case IMAGE_FILE_MACHINE_I386: return L"x86";
@@ -370,7 +358,7 @@ CString CView::ModuleColumnText(ModuleInfo const& mi, ColumnType tag) {
 		case ColumnType::Path: return mi.FullPath.c_str();
 		case ColumnType::ApiSetHost: return mi.ApiSetHost.c_str();
 		case ColumnType::FileSize:
-			if (!mi.IsApiSet && mi.PE->IsLoaded()) {
+			if (!mi.IsApiSet && mi.PE.IsLoaded()) {
 				WCHAR text[64];
 				::StrFormatByteSize(mi.PE.GetFileSize(), text, _countof(text));
 				return text;
@@ -422,9 +410,9 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 			case ColumnType::Name: return func.FuncName.c_str();
 			case ColumnType::Hint:
 				// a forwarded function comes from an export's forwarder string, which has no hint
-				return ImportOrdinal(func, mod->ImporterIs64) || mod->Forwarded ? L"" : std::to_wstring(func.ImpByName.Hint).c_str();
+				return func.Ordinal || mod->Forwarded ? L"" : std::to_wstring(func.Hint).c_str();
 			case ColumnType::Ordinal:
-				if (auto ordinal = ImportOrdinal(func, mod->ImporterIs64))
+				if (auto ordinal = func.Ordinal)
 					return std::to_wstring(*ordinal).c_str();
 				break;
 			case ColumnType::UndecoratedName: return func.FuncName.empty() ? L"" : (PCWSTR)UndecorateName(func.FuncName.c_str());
@@ -481,9 +469,9 @@ ModuleTreeInfo const* CView::SelectedNode() const {
 	return it == m_TreeItems.end() ? nullptr : it->second.get();
 }
 
-std::vector<libpe::PEExportFunction>& CView::ExportsOf(ModuleTreeInfo const& node) {
+std::vector<PEExportFunction>& CView::ExportsOf(ModuleTreeInfo const& node) {
 	// an API set exports nothing itself: its host's exports are the ones its importers get
-	static std::vector<libpe::PEExportFunction> none;
+	static std::vector<PEExportFunction> none;
 	if (node.Target)
 		return node.Target->Exports;
 	return node.Module ? node.Module->Exports : none;
@@ -496,17 +484,17 @@ void CView::UpdateUsedExports() {
 	if (!node)
 		return;
 	for (auto& func : node->Imports) {
-		if (auto ordinal = ImportOrdinal(func, node->ImporterIs64))
+		if (auto ordinal = func.Ordinal)
 			m_UsedOrdinals.insert(*ordinal);
 		else
 			m_UsedNames.insert(func.FuncName);
 	}
 }
 
-std::optional<bool> CView::IsImportResolved(ModuleTreeInfo const& node, libpe::PEImportFunction const& func) const {
+std::optional<bool> CView::IsImportResolved(ModuleTreeInfo const& node, PEImportFunction const& func) const {
 	if (!node.Target)
 		return std::nullopt;
-	if (auto ordinal = ImportOrdinal(func, node.ImporterIs64))
+	if (auto ordinal = func.Ordinal)
 		return node.Target->ExportOrdinals.contains(*ordinal);
 	return node.Target->ExportNames.contains(func.FuncName);
 }
@@ -939,10 +927,9 @@ void CView::DoSort(SortInfo const* si) {
 	else if (si->hWnd == m_ImportsList) {
 		auto const& mod = m_TreeItems.at(m_Tree.GetSelectedItem());
 
-		auto is64 = mod->ImporterIs64;
 		// imports by name have no ordinal, imports by ordinal have no hint: sort the missing value first
-		auto ordinal = [&](auto& f) { auto o = ImportOrdinal(f, is64); return o ? (int)*o : -1; };
-		auto hint = [&](auto& f) { return ImportOrdinal(f, is64) || mod->Forwarded ? -1 : (int)f.ImpByName.Hint; };
+		auto ordinal = [&](auto& f) { return f.Ordinal ? (int)*f.Ordinal : -1; };
+		auto hint = [&](auto& f) { return f.Ordinal || mod->Forwarded ? -1 : (int)f.Hint; };
 
 		auto compare = [&](auto& f1, auto& f2) {
 			switch (tag) {
@@ -1030,59 +1017,38 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 
 	// a module's dependencies are expanded under its first node only
 	if (newModule && !path.empty() && m->PE.Open(path)) {
-		if (auto exports = m->PE->GetExport())
-			BuildExports(m, exports);
+		BuildExports(m);
 
 		// the loader won't map an image of another architecture, so it brings in no imports
 		if (!mismatch) {
-			auto imports = m->PE->GetImport();
-			auto delayImports = m->PE->GetDelayImport();
-			m->HasDependencies = (imports && !imports->empty()) || (delayImports && !delayImports->empty());
-			if (imports) {
-				for (auto& lib : *imports)
-					AddImports(hItem, m, lib.ModuleName, lib.ImportFunc, false);
-			}
-			if (delayImports) {
-				bool is64 = m->PE->GetFileInfo()->IsPE64;
-				for (auto& lib : *delayImports) {
-					// libpe keeps each import's name table entry in ImportAddressTable
-					std::vector<libpe::PEImportFunction> funcs;
-					funcs.reserve(lib.DelayImpFunc.size());
-					for (auto& f : lib.DelayImpFunc) {
-						libpe::PEImportFunction func{};
-						if (is64)
-							func.unThunk.Thunk64 = f.unThunk.st64.ImportAddressTable;
-						else
-							func.unThunk.Thunk32 = f.unThunk.st32.ImportAddressTable;
-						func.ImpByName = f.ImpByName;
-						func.FuncName = f.FuncName;
-						funcs.push_back(std::move(func));
-					}
-					// walked once the static tree is done, so a module loaded at startup is expanded where it loads then
-					m_PendingDelayImports.push_back({ hItem, m, lib.ModuleName, std::move(funcs) });
-				}
-			}
+			auto& imports = m->PE.GetImports();
+			auto& delayImports = m->PE.GetDelayImports();
+			m->HasDependencies = !imports.empty() || !delayImports.empty();
+			for (auto& lib : imports)
+				AddImports(hItem, m, lib.ModuleName, lib.Functions, false);
+			// walked once the static tree is done, so a module loaded at startup is expanded where it loads then
+			for (auto& lib : delayImports)
+				m_PendingDelayImports.push_back({ hItem, m, lib.ModuleName, lib.Functions });
 		}
 	}
 	return { hItem, m };
 }
 
 void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
-	std::vector<libpe::PEImportFunction> imports, bool delayLoad, int forwardDepth) {
+	std::vector<PEImportFunction> imports, bool delayLoad, int forwardDepth) {
 	std::wstring name = (PCWSTR)CString(moduleName.c_str());
 	auto [hItem, module] = ParsePE(name.c_str(), hParent, -1, importer);
 
 	auto node = std::make_unique<ModuleTreeInfo>();
 	node->Imports = std::move(imports);
 	node->Module = module;
-	node->ImporterIs64 = importer->PE->GetFileInfo()->IsPE64;
 	node->DelayLoad = delayLoad;
 	node->Forwarded = forwardDepth > 0;
 	if (module->IsApiSet) {
 		node->ApiSetHost = ApiSetHostText(name.c_str(), importer->Name.c_str());
 		node->Target = ApiSetHostModule(name.c_str(), importer->Name.c_str());
 	}
-	else if (module->PE->IsLoaded() && !module->MachineMismatch) {
+	else if (module->PE.IsLoaded() && !module->MachineMismatch) {
 		// a missing module or one of another architecture already shows as an error
 		node->Target = module;
 	}
@@ -1102,15 +1068,14 @@ void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string cons
 	// the modules that imports bound to forwarded exports bring in, with those functions as their imports.
 	// The loader maps them along with the module (or on the first call, for delay-loaded imports)
 	//
-	std::vector<std::pair<std::string, std::vector<libpe::PEImportFunction>>> forwards;
+	std::vector<std::pair<std::string, std::vector<PEImportFunction>>> forwards;
 	auto target = node->Target;
 	// a chain of forwarders can't go on forever, but a cycle in broken images could
 	if (target && forwardDepth < 8 && (!target->ForwardedNames.empty() || !target->ForwardedOrdinals.empty())) {
-		bool targetIs64 = target->PE->GetFileInfo()->IsPE64;
 		std::wstring targetBase = target->Name.substr(0, target->Name.find_last_of(L'.'));
 		for (auto& func : node->Imports) {
 			std::string const* forwarder = nullptr;
-			if (auto ordinal = ImportOrdinal(func, node->ImporterIs64)) {
+			if (auto ordinal = func.Ordinal) {
 				if (auto it = target->ForwardedOrdinals.find(*ordinal); it != target->ForwardedOrdinals.end())
 					forwarder = &it->second;
 			}
@@ -1128,14 +1093,10 @@ void CView::AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string cons
 				continue;	// forwards within the module
 			auto forwardedModule = moduleBase.find('.') == std::string::npos ? moduleBase + ".dll" : moduleBase;
 
-			libpe::PEImportFunction forwarded{};
+			PEImportFunction forwarded{};
 			auto funcName = forwarder->substr(dot + 1);
 			if (funcName[0] == '#') {
-				auto ordinal = strtoul(funcName.c_str() + 1, nullptr, 10);
-				if (targetIs64)
-					forwarded.unThunk.Thunk64.u1.Ordinal = IMAGE_ORDINAL_FLAG64 | ordinal;
-				else
-					forwarded.unThunk.Thunk32.u1.Ordinal = IMAGE_ORDINAL_FLAG32 | ordinal;
+				forwarded.Ordinal = (WORD)strtoul(funcName.c_str() + 1, nullptr, 10);
 			}
 			else {
 				forwarded.FuncName = std::move(funcName);
@@ -1164,7 +1125,7 @@ ModuleInfo* CView::ApiSetHostModule(PCWSTR apiSet, PCWSTR importer) {
 
 	// the host is usually in the tree already (its exports are built before its own imports are walked)
 	if (auto it = m_ModulesMap.find(resolved->Path); it != m_ModulesMap.end())
-		return it->second->PE->IsLoaded() ? it->second : nullptr;
+		return it->second->PE.IsLoaded() ? it->second : nullptr;
 
 	auto& hidden = m_HostModules[resolved->Path];
 	if (!hidden) {
@@ -1172,17 +1133,14 @@ ModuleInfo* CView::ApiSetHostModule(PCWSTR apiSet, PCWSTR importer) {
 		hidden->FullPath = resolved->Path;
 		hidden->Name = *host;
 		if (hidden->PE.Open(resolved->Path))
-			if (auto exports = hidden->PE->GetExport())
-				BuildExports(hidden.get(), exports);
+			BuildExports(hidden.get());
 	}
-	return hidden->PE->IsLoaded() ? hidden.get() : nullptr;
+	return hidden->PE.IsLoaded() ? hidden.get() : nullptr;
 }
 
-void CView::BuildExports(ModuleInfo* mi, libpe::PEExport* exports) const {
-	mi->Exports = exports->Funcs;
-	// libpe gives the index into the address table; an ordinal (as imports use it) adds the directory's base
+void CView::BuildExports(ModuleInfo* mi) const {
+	mi->Exports = mi->PE.GetExports();
 	for (auto& exp : mi->Exports) {
-		exp.Ordinal += exports->ExportDesc.Base;
 		mi->ExportOrdinals.insert(exp.Ordinal);
 		if (!exp.FuncName.empty())
 			mi->ExportNames.insert(exp.FuncName);
@@ -1306,7 +1264,7 @@ ULONG64 ModuleInfo::GetFileTimeValue() const {
 }
 
 DWORD ModuleInfo::GetLinkTime() const {
-	return PE ? PE->GetNTHeader()->NTHdr32.FileHeader.TimeDateStamp : 0;
+	return PE ? PE.GetHeaders().File.TimeDateStamp : 0;
 }
 
 CString const& ModuleInfo::GetLinkTimeText() const {
@@ -1325,14 +1283,14 @@ CString const& ModuleInfo::GetLinkTimeText() const {
 
 ULONG64 ModuleInfo::GetImageBase() const {
 	if (m_ImageBase == 0 && PE) {
-		m_ImageBase = PE->GetFileInfo()->IsPE64 ? PE->GetNTHeader()->NTHdr64.OptionalHeader.ImageBase : PE->GetNTHeader()->NTHdr32.OptionalHeader.ImageBase;
+		m_ImageBase = PE.GetHeaders().ImageBase;
 	}
 	return m_ImageBase;
 }
 
 WORD ModuleInfo::GetArch() const {
 	if (m_Arch == 0 && PE) {
-		m_Arch = PE->GetNTHeader()->NTHdr64.FileHeader.Machine;
+		m_Arch = PE.GetHeaders().File.Machine;
 	}
 	return m_Arch;
 }
@@ -1342,7 +1300,7 @@ WORD ModuleInfo::GetSubsystem() const {
 		return 0;
 
 	if (m_Subsystem == 0) {
-		m_Subsystem = PE->GetFileInfo()->IsPE64 ? PE->GetNTHeader()->NTHdr64.OptionalHeader.Subsystem : PE->GetNTHeader()->NTHdr32.OptionalHeader.Subsystem;
+		m_Subsystem = PE.GetHeaders().Subsystem;
 	}
 	return m_Subsystem;
 }
@@ -1356,7 +1314,7 @@ VersionDetails const& ModuleInfo::GetVersion() const {
 
 ImageSecurity const& ModuleInfo::GetImageSecurity() const {
 	if (!m_Security)
-		m_Security = IsApiSet || FullPath.empty() || !PE->IsLoaded() ? ImageSecurity{} : ReadImageSecurity(PE);
+		m_Security = IsApiSet || FullPath.empty() || !PE.IsLoaded() ? ImageSecurity{} : ReadImageSecurity(PE);
 	return *m_Security;
 }
 
@@ -1518,7 +1476,7 @@ std::wstring CView::TextReport() const {
 					continue;
 				if (!func.FuncName.empty())
 					out += L"        " + Widen(func.FuncName) + L"\r\n";
-				else if (auto ordinal = ImportOrdinal(func, node.ImporterIs64))
+				else if (auto ordinal = func.Ordinal)
 					out += std::format(L"        #{}\r\n", *ordinal);
 			}
 			problems = true;
