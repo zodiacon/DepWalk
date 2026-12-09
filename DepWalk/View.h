@@ -10,6 +10,7 @@
 #include "ModuleResolver.h"
 #include "FileDetails.h"
 #include "ModuleDetails.h"
+#include "Profiler.h"
 #include <unordered_set>
 #include <functional>
 
@@ -24,6 +25,7 @@ struct ModuleInfo {
 	std::unordered_map<std::string, std::string> ForwardedNames;
 	std::unordered_map<DWORD, std::string> ForwardedOrdinals;
 	HTREEITEM TreeItem{ nullptr };	// the node its dependencies are expanded under
+	ULONG64 LoadAddress{ 0 };		// where the profiled program loaded it (0: it didn't, or there was no profiling)
 	bool HasDependencies{ false };	// it has imports of its own (static or delay-loaded), shown under TreeItem only
 	int Icon{ 0 };
 	bool IsApiSet{ false };
@@ -65,6 +67,7 @@ struct ModuleTreeInfo {
 	ModuleInfo* Target{ nullptr };
 	int MissingImports{ 0 };	// imports Target doesn't export
 	bool Forwarded{ false };	// loaded because exports the parent node uses forward to it
+	bool Dynamic{ false };		// the profiled program loaded it at run time (the parent node's module asked for it), not an import table
 };
 
 class CView : 
@@ -117,6 +120,16 @@ public:
 	void DoSort(SortInfo const* si);
 	void CopySelected() const;
 
+	// profiling (Profiler): runs the root image under the debugger and logs what happens; modules it loads that the
+	// tree doesn't have are added under the module that asked for them
+	bool CanProfile() const;	// the root is a user-mode program and it isn't running already
+	bool IsProfiling() const;
+	bool HasLog() const;
+	bool StartProfiling(std::wstring const& args, std::wstring const& folder, bool clearLog, std::wstring& error);
+	// what the last run had (the folder defaults to the program's)
+	std::wstring const& ProfileArguments() const;
+	std::wstring ProfileFolder() const;
+
 	// lf: the setting, at 96 DPI (no face name: the system's control font); makes the font for dpi
 	static void SetAppFont(LOGFONT const& lf, UINT dpi);
 
@@ -128,7 +141,7 @@ public:
 	// and the opened file's icon comes after those
 	enum ModuleIcon { IconModule, IconApiSet, IconMissing, IconSysFile, FixedModuleIcons = 4 };
 	// tree overlays (INDEXTOOVERLAYMASK), whose images follow the badged module icons; the opened file's icon is after them
-	enum TreeOverlay { OverlayRepeated = 1, OverlayForwarded, OverlayForwardedRepeated, OverlayCount = 3 };
+	enum TreeOverlay { OverlayRepeated = 1, OverlayForwarded, OverlayForwardedRepeated, OverlayDynamic, OverlayCount = 4 };
 
 protected:
 	BEGIN_MSG_MAP(CView)
@@ -137,6 +150,9 @@ protected:
 		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 		MESSAGE_HANDLER(WM_UPDATE_FONT, OnUpdateFont)
 		MESSAGE_HANDLER(WM_UPDATE_DPI, OnUpdateDpi)
+		MESSAGE_HANDLER(WM_PROFILE_EVENTS, OnProfileEvents)
+		COMMAND_ID_HANDLER(ID_PROFILE_STOP, OnStopProfiling)
+		COMMAND_ID_HANDLER(ID_PROFILE_CLEARLOG, OnClearLog)
 		COMMAND_ID_HANDLER(ID_TREE_LOCATEMODULE, OnLocateModule)
 		COMMAND_ID_HANDLER(ID_TREE_GOTOORIGINAL, OnGoToOriginal)
 		COMMAND_ID_HANDLER(ID_TREE_COLLAPSEALL, OnCollapseAll)
@@ -164,7 +180,8 @@ private:
 	enum class ColumnType {
 		Name, Path, FileTime, LinkTime, FileSize, LinkChecksum, Arch, Subsystem, ImageBase, OSVersion, ApiSetHost,
 		Hint, Ordinal, UndecoratedName, ForwardedName, RVA, NameRVA,
-		FileVersion, ProductVersion, Company, Description, Signer, Security,
+		FileVersion, ProductVersion, Company, Description, Signer, Security, LoadAddress,
+		LogTime, LogEvent, LogThread, LogDetails,
 	};
 	// the module list's columns, which the CSV report has too
 	struct ModuleColumn {
@@ -201,6 +218,17 @@ private:
 	void AddImports(HTREEITEM hParent, ModuleInfo* importer, std::string const& moduleName,
 		std::vector<PEImportFunction> imports, bool delayLoad, int forwardDepth = 0);
 	void MarkRepeatedNodes();
+	// the delay-loaded modules ParsePE queued, level by level (walking one can queue more)
+	void WalkPendingDelayImports();
+	// the module with this path, or another path of its file, if the tree has it
+	ModuleInfo* FindModule(std::wstring const& path);
+	// one of the hidden modules that API sets in the tree resolve to (m_HostModules)
+	bool IsApiSetHost(std::wstring const& path) const;
+	// a module the profiled program loaded that the tree doesn't have, under the module that asked for it (or the root)
+	ModuleInfo* AddDynamicModule(std::wstring const& path, std::wstring const& caller);
+	static PCWSTR LogEventName(ProfileEvent const& ev);
+	std::wstring LogDetails(ProfileEvent const& ev) const;
+	static std::wstring LogTime(DWORD ms);
 	void BuildSummary();
 	// a node the tree marks as an error: a missing module, or one with imports it doesn't export
 	bool IsProblemNode(HTREEITEM hItem) const;
@@ -241,12 +269,23 @@ private:
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnUpdateDpi(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnProfileEvents(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnStopProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnClearLog(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 
 	CListViewCtrl m_ModuleList, m_ImportsList, m_ExportsList;
 	CListViewCtrl m_DetailsList;	// not virtual: a module's details, in groups (DetailGroup)
 	ModuleInfo const* m_DetailsModule{ nullptr };
 	CTreeViewCtrl m_Tree;
 	CCustomHorSplitterWindow m_HSplitter, m_MainSplitter;
+	CCustomHorSplitterWindow m_LogSplitter;	// the module list and details over the profile log (shown once there's a log)
+	CListViewCtrl m_LogList;
+	std::vector<ProfileEvent> m_Log;
+	std::unique_ptr<Profiler> m_Profiler;
+	std::wstring m_ProfileArgs, m_ProfileFolder;
+	// FindModule's: the modules' files by ID, for the first m_FileIdsDone modules
+	std::unordered_map<std::wstring, ModuleInfo*> m_ModuleFileIds;
+	size_t m_FileIdsDone{ 0 };
 	CCustomSplitterWindow m_VSplitter, m_BottomSplitter;
 	inline static CFont s_Font;
 	inline static CFont s_OldFont;	// the font before the last change, kept until the views have the new one

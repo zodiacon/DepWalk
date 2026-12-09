@@ -56,6 +56,9 @@ public:
 		COMMAND_ID_HANDLER(ID_MODULE_PROPERTIES, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_VIEW_REFRESH, OnRefresh)
+		COMMAND_ID_HANDLER(ID_PROFILE_START, OnStartProfiling)
+		COMMAND_ID_HANDLER(ID_PROFILE_STOP, OnForwardToView)
+		COMMAND_ID_HANDLER(ID_PROFILE_CLEARLOG, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TOOLS_SYSTEMINFORMATION, OnSystemInfo)
 		COMMAND_ID_HANDLER(ID_EDIT_FIND, OnFind)
 		COMMAND_ID_HANDLER(ID_EDIT_FINDNEXT, OnFindNext)
@@ -106,7 +109,7 @@ private:
 	void SetAlwaysOnTop(bool alwaysOnTop);
 	void UpdateRecentFilesMenu();
 	// the active tab's file and counts, in panes sized to fit them
-	void UpdateStatusBar();
+	void UpdateStatusBar() override;
 	CView* ActiveView() const;
 	void ApplyFont(LOGFONT const& lf);
 	void UpdateToolBarBand();
@@ -136,6 +139,7 @@ private:
 	LRESULT OnSystemInfo(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	// a Module menu command, for the active tab's view
 	LRESULT OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnStartProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnViewToolBar(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnViewStatusBar(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

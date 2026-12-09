@@ -31,6 +31,7 @@ const CView::ModuleColumn CView::s_ModuleColumns[] = {
 	{ L"Arch", LVCFMT_LEFT, 60, ColumnType::Arch },
 	{ L"Image Base", LVCFMT_RIGHT, 100, ColumnType::ImageBase },
 	{ L"Subsystem", LVCFMT_LEFT, 70, ColumnType::Subsystem },
+	{ L"Load Address", LVCFMT_RIGHT, 110, ColumnType::LoadAddress },
 };
 
 static std::wstring ApiSetHostText(PCWSTR apiSet, PCWSTR importer = nullptr) {
@@ -84,12 +85,7 @@ bool CView::ParseModules(PCWSTR path) {
 		image = -1;
 	}
 	auto [hItem, m] = ParsePE(fullpath, TVI_ROOT, image);
-	// delay-loaded modules, level by level (walking one can queue more)
-	for (size_t i = 0; i < m_PendingDelayImports.size(); i++) {
-		auto pending = std::move(m_PendingDelayImports[i]);
-		AddImports(pending.Parent, pending.Importer, pending.ModuleName, std::move(pending.Imports), true);
-	}
-	m_PendingDelayImports.clear();
+	WalkPendingDelayImports();
 	m_RootImage = m->Icon;
 	auto tmi = std::make_unique<ModuleTreeInfo>();
 	tmi->Module = m;
@@ -217,9 +213,12 @@ void CView::AddTreeOverlays(CImageList& images, int size) {
 	bases.AddIcon(hBlank);
 	int badgeSize = (std::max)(size * 5 / 8, 8);
 	CImageList badge;
-	badge.Create(badgeSize, badgeSize, ILC_COLOR32 | ILC_MASK, 1, 0);
+	badge.Create(badgeSize, badgeSize, ILC_COLOR32 | ILC_MASK, 2, 0);
 	auto hForward = AtlLoadIconImage(IDI_FORWARD, LR_DEFAULTCOLOR, badgeSize, badgeSize);
 	badge.AddIcon(hForward);
+
+	auto hDynamic = AtlLoadIconImage(IDI_DYNAMIC, LR_DEFAULTCOLOR, badgeSize, badgeSize);
+	badge.AddIcon(hDynamic);
 
 	int first = images.GetImageCount();
 	images.AddIcon(hLink ? hLink : hBlank);	// OverlayRepeated
@@ -230,10 +229,18 @@ void CView::AddTreeOverlays(CImageList& images, int size) {
 		::DestroyIcon(hIcon);
 		merged.Destroy();
 	}
+	{	// OverlayDynamic: a lightning bolt in the top-left corner
+		CImageList merged(::ImageList_Merge(bases, 1, badge, 1, 0, 0));
+		auto hIcon = merged.GetIcon(0);
+		images.AddIcon(hIcon);
+		::DestroyIcon(hIcon);
+		merged.Destroy();
+	}
 	for (int i = 0; i < OverlayCount; i++)
 		images.SetOverlayImage(first + i, OverlayRepeated + i);
 
 	::DestroyIcon(hForward);
+	::DestroyIcon(hDynamic);
 	::DestroyIcon(hBlank);
 	if (hLink)
 		::DestroyIcon(hLink);
@@ -377,6 +384,7 @@ CString CView::ModuleColumnText(ModuleInfo const& mi, ColumnType tag) {
 		case ColumnType::Signer:
 			return mi.FullPath.empty() || mi.IsApiSet ? L"" : mi.GetSignature().Text().c_str();
 		case ColumnType::Security: return mi.GetSecurityWarnings().c_str();
+		case ColumnType::LoadAddress: return mi.LoadAddress ? std::format(L"0x{:X}", mi.LoadAddress).c_str() : L"";
 	}
 	return CString();
 }
@@ -387,6 +395,18 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		if (row >= (int)m_ModuleRows.size())
 			return CString();
 		return ModuleColumnText(*m_Modules[m_ModuleRows[row]], tag);
+	}
+	else if (h == m_LogList) {
+		if (row >= (int)m_Log.size())
+			return CString();
+		auto& ev = m_Log[row];
+		switch (tag) {
+			case ColumnType::LogTime: return LogTime(ev.Time).c_str();
+			case ColumnType::LogEvent: return LogEventName(ev);
+			case ColumnType::LogThread: return ev.ThreadId ? std::to_wstring(ev.ThreadId).c_str() : L"";
+			case ColumnType::LogDetails: return LogDetails(ev).c_str();
+		}
+		return CString();
 	}
 	else if (h == m_ExportsList) {
 		if (row >= (int)m_ExportRows.size())
@@ -425,10 +445,13 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 
 CString CView::UndecorateName(PCSTR name) {
 	CHAR result[2048];
+	std::lock_guard lock(DbgHelpMutex());
 	return 0 == ::UnDecorateSymbolName(name, result, _countof(result), 0) ? "" : result;
 }
 
 int CView::GetRowImage(HWND h, int row, int col) const {
+	if (h == m_LogList)
+		return -1;
 	if (h == m_ModuleList) {
 		if (row >= (int)m_ModuleRows.size())
 			return -1;
@@ -605,6 +628,7 @@ void CView::ApplyFont() {
 	m_ImportsList.SetFont(s_Font);
 	m_ExportsList.SetFont(s_Font);
 	m_DetailsList.SetFont(s_Font);
+	m_LogList.SetFont(s_Font);
 }
 
 LRESULT CView::OnUpdateFont(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
@@ -676,6 +700,7 @@ bool CView::HasProblems() const {
 }
 
 void CView::BuildSummary() {
+	m_Summary.Modules = m_Summary.ApiSets = m_Summary.Missing = m_Summary.UnresolvedFunctions = 0;
 	for (auto& m : m_Modules) {
 		if (m->IsApiSet)
 			m_Summary.ApiSets++;
@@ -864,6 +889,8 @@ void CView::MarkRepeatedNodes() {
 	for (auto& [hItem, node] : m_TreeItems) {
 		bool repeated = OriginalNode(hItem) != nullptr;
 		int overlay = node->Forwarded ? (repeated ? OverlayForwardedRepeated : OverlayForwarded) : (repeated ? OverlayRepeated : 0);
+		if (node->Dynamic && !overlay)
+			overlay = OverlayDynamic;
 		if (overlay)
 			m_Tree.SetItemState(hItem, INDEXTOOVERLAYMASK(overlay), TVIS_OVERLAYMASK);
 	}
@@ -885,6 +912,8 @@ void CView::CopySelected() const {
 		text = ListViewHelper::GetSelectedRowsAsString(m_ExportsList);
 	else if (focus == m_DetailsList.m_hWnd)
 		text = ListViewHelper::GetSelectedRowsAsString(m_DetailsList);
+	else if (focus == m_LogList.m_hWnd)
+		text = ListViewHelper::GetSelectedRowsAsString(m_LogList);
 
 	if (!text.IsEmpty())
 		ClipboardHelper::CopyText(m_hWnd, text);
@@ -918,6 +947,7 @@ void CView::DoSort(SortInfo const* si) {
 				case ColumnType::Signer:
 					return SortHelper::Sort(ModuleColumnText(*m1, tag), ModuleColumnText(*m2, tag), asc);
 				case ColumnType::Security: return SortHelper::Sort(m1->GetSecurityWarnings(), m2->GetSecurityWarnings(), asc);
+				case ColumnType::LoadAddress: return SortHelper::Sort(m1->LoadAddress, m2->LoadAddress, asc);
 			}
 			return false;
 		};
@@ -1157,7 +1187,15 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	m_VSplitter.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
 	m_HSplitter.Create(m_VSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
 
-	m_BottomSplitter.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
+	// the profile log, under the module list and the details; hidden until there's a log
+	m_LogSplitter.Create(m_MainSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
+	m_BottomSplitter.Create(m_LogSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN);
+	m_LogList.Create(m_LogSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
+		LVS_OWNERDATA | LVS_REPORT | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS, 0, IDC_LOG);
+	m_LogList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
+	m_LogSplitter.SetSplitterPanes(m_BottomSplitter, m_LogList);
+	m_LogSplitter.SetSplitterPosPct(60);
+	m_LogSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_ModuleList.Create(m_BottomSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
 		LVS_OWNERDATA | LVS_REPORT | LVS_SHAREIMAGELISTS);
 	m_ModuleList.SetExtendedListViewStyle(LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_FULLROWSELECT);
@@ -1181,7 +1219,7 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	m_BottomSplitter.SetSplitterPanes(m_ModuleList, m_DetailsList);
 	m_BottomSplitter.SetSplitterPosPct(65);
 
-	m_MainSplitter.SetSplitterPanes(m_VSplitter, m_BottomSplitter);
+	m_MainSplitter.SetSplitterPanes(m_VSplitter, m_LogSplitter);
 	m_MainSplitter.SetSplitterPosPct(65);
 	m_VSplitter.SetSplitterPanes(m_Tree, m_HSplitter);
 	m_VSplitter.SetSplitterPosPct(30);
@@ -1216,6 +1254,12 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	cm->AddColumn(L"Name RVA", LVCFMT_RIGHT, 100, ColumnType::NameRVA);
 	cm->AddColumn(L"Undecorated Name", LVCFMT_LEFT, 250, ColumnType::UndecoratedName);
 
+	cm = GetColumnManager(m_LogList);
+	cm->AddColumn(L"Time", LVCFMT_RIGHT, 70, ColumnType::LogTime);
+	cm->AddColumn(L"Event", LVCFMT_LEFT, 160, ColumnType::LogEvent);
+	cm->AddColumn(L"Thread", LVCFMT_RIGHT, 70, ColumnType::LogThread);
+	cm->AddColumn(L"Details", LVCFMT_LEFT, 800, ColumnType::LogDetails);
+
 	ApplyLayout();
 	ApplyFont();
 
@@ -1226,6 +1270,7 @@ LRESULT CView::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BO
 	// a closed tab's layout is the one the next view gets (when the app closes, the active view's is saved first)
 	if (!s_LayoutSaved)
 		SaveLayout();
+	m_Profiler.reset();	// ends the program, if it's still running
 
 	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list)
 	for (auto images : { &m_ModuleImages, &m_ExportImages, &m_ImportImages })
@@ -1425,6 +1470,8 @@ std::wstring CView::NodeReportText(HTREEITEM hItem) const {
 		text += L"  [delay-load]";
 	if (node.Forwarded)
 		text += L"  [forwarded]";
+	if (node.Dynamic)
+		text += L"  [dynamic]";
 	if (OriginalNode(hItem))
 		text += L"  [repeated]";
 	if (node.MissingImports > 0)
@@ -1525,6 +1572,13 @@ std::wstring CView::TextReport() const {
 		}
 		out += line + L"\r\n";
 	}
+
+	if (!m_Log.empty()) {
+		out += L"\r\nProfile log\r\n-----------\r\n";
+		for (auto& ev : m_Log)
+			out += std::format(L"{:>9}  {:<24} {:>6}  {}\r\n", LogTime(ev.Time), LogEventName(ev),
+				ev.ThreadId ? std::to_wstring(ev.ThreadId) : L"", LogDetails(ev));
+	}
 	return out;
 }
 
@@ -1535,13 +1589,14 @@ std::wstring CView::TextReport() const {
 void CView::SaveLayout() const {
 	auto& settings = AppSettings::Get();
 	int positions[] = { m_MainSplitter.GetSplitterPosPct(), m_VSplitter.GetSplitterPosPct(), m_HSplitter.GetSplitterPosPct(),
-		m_BottomSplitter.GetSplitterPosPct() };
+		m_BottomSplitter.GetSplitterPosPct(), m_LogSplitter.GetSplitterPosPct() };
 	// -1: the view was never laid out
 	if (std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; }))
-		settings.SetInts(L"Splitters", { positions[0], positions[1], positions[2], positions[3] });
+		settings.SetInts(L"Splitters", std::vector<int>(std::begin(positions), std::end(positions)));
 
 	UINT dpi = DpiHelper::GetDpi(m_hWnd);
-	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList }, { L"ExportColumns", &m_ExportsList } }) {
+	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList },
+		{ L"ExportColumns", &m_ExportsList }, { L"LogColumns", &m_LogList } }) {
 		int count = list->GetHeader().GetItemCount();
 		if (count <= 0)
 			continue;
@@ -1556,24 +1611,31 @@ void CView::SaveLayout() const {
 
 void CView::ApplyLayout() {
 	auto& settings = AppSettings::Get();
-	// three before the details pane, four since
-	if (auto positions = settings.GetInts(L"Splitters"); (positions.size() == 3 || positions.size() == 4) &&
+	// three before the details pane, four before the profile log, five since
+	if (auto positions = settings.GetInts(L"Splitters"); positions.size() >= 3 && positions.size() <= 5 &&
 		std::ranges::all_of(positions, [](int pos) { return pos > 0 && pos < 100; })) {
 		m_MainSplitter.SetSplitterPosPct(positions[0]);
 		m_VSplitter.SetSplitterPosPct(positions[1]);
 		m_HSplitter.SetSplitterPosPct(positions[2]);
-		if (positions.size() == 4)
+		if (positions.size() >= 4)
 			m_BottomSplitter.SetSplitterPosPct(positions[3]);
+		if (positions.size() >= 5)
+			m_LogSplitter.SetSplitterPosPct(positions[4]);
 	}
 
 	UINT dpi = DpiHelper::GetDpi(m_hWnd);
-	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList }, { L"ExportColumns", &m_ExportsList } }) {
+	for (auto [name, list] : { std::pair{ L"ModuleColumns", &m_ModuleList }, { L"ImportColumns", &m_ImportsList },
+		{ L"ExportColumns", &m_ExportsList }, { L"LogColumns", &m_LogList } }) {
 		auto values = settings.GetInts(name);
 		int count = list->GetHeader().GetItemCount();
-		// saved for other columns (an older version): the defaults stay
-		if (values.size() != size_t(1 + 2 * count) || values[0] != count)
+		// saved by an older version, with fewer columns: those keep their places and widths, and the new ones
+		// (always added at the end) come last, as wide as they start
+		int saved = values.empty() ? 0 : values[0];
+		if (saved <= 0 || saved > count || values.size() != size_t(1 + 2 * saved))
 			continue;
-		std::vector<int> order(values.begin() + 1, values.begin() + 1 + count);
+		std::vector<int> order(values.begin() + 1, values.begin() + 1 + saved);
+		for (int i = saved; i < count; i++)
+			order.push_back(i);
 		auto sorted = order;
 		std::ranges::sort(sorted);
 		bool valid = true;
@@ -1581,8 +1643,8 @@ void CView::ApplyLayout() {
 			valid = valid && sorted[i] == i;
 		if (valid)
 			list->SetColumnOrderArray(count, order.data());
-		for (int i = 0; i < count; i++)
-			if (int width = values[1 + count + i]; width >= 0 && width < 5000)
+		for (int i = 0; i < saved; i++)
+			if (int width = values[1 + saved + i]; width >= 0 && width < 5000)
 				list->SetColumnWidth(i, DpiHelper::Scale(width, dpi));
 	}
 }
@@ -1654,6 +1716,8 @@ bool CView::Refresh() {
 	ShowDetails(nullptr);
 	m_TreeItems.clear();
 	m_ModulesMap.clear();
+	m_ModuleFileIds.clear();
+	m_FileIdsDone = 0;
 	m_HostModules.clear();
 	m_PendingDelayImports.clear();
 	m_UsedNames.clear();
@@ -1697,4 +1761,243 @@ bool CView::Refresh() {
 		m_Tree.EnsureVisible(hSelect);
 	}
 	return true;
+}
+
+void CView::WalkPendingDelayImports() {
+	for (size_t i = 0; i < m_PendingDelayImports.size(); i++) {
+		auto pending = std::move(m_PendingDelayImports[i]);
+		AddImports(pending.Parent, pending.Importer, pending.ModuleName, std::move(pending.Imports), true);
+	}
+	m_PendingDelayImports.clear();
+}
+
+//
+// profiling
+//
+bool CView::CanProfile() const {
+	if (IsProfiling())
+		return false;
+	auto it = m_ModulesMap.find(m_Summary.Path);
+	if (it == m_ModulesMap.end() || !it->second->PE.IsLoaded())
+		return false;
+	auto& headers = it->second->PE.GetHeaders();
+	// a program (not a DLL) that runs in user mode
+	return (headers.File.Characteristics & IMAGE_FILE_DLL) == 0 && headers.Subsystem != IMAGE_SUBSYSTEM_NATIVE &&
+		headers.Subsystem != IMAGE_SUBSYSTEM_UNKNOWN;
+}
+
+bool CView::IsProfiling() const {
+	return m_Profiler != nullptr;
+}
+
+bool CView::HasLog() const {
+	return !m_Log.empty();
+}
+
+std::wstring const& CView::ProfileArguments() const {
+	return m_ProfileArgs;
+}
+
+std::wstring CView::ProfileFolder() const {
+	return m_ProfileFolder.empty() ? m_Summary.Path.substr(0, m_Summary.Path.rfind(L'\\')) : m_ProfileFolder;
+}
+
+bool CView::StartProfiling(std::wstring const& args, std::wstring const& folder, bool clearLog, std::wstring& error) {
+	if (!CanProfile())
+		return false;
+	m_ProfileArgs = args;
+	m_ProfileFolder = folder;
+	if (clearLog) {
+		m_Log.clear();
+		m_LogList.SetItemCount(0);
+	}
+	auto profiler = std::make_unique<Profiler>();
+	if (!profiler->Start(m_Summary.Path, args, folder, m_Summary.Machine, m_hWnd, WM_PROFILE_EVENTS, error))
+		return false;
+	m_Profiler = std::move(profiler);
+	// the last run's addresses are gone with it
+	for (auto& mi : m_Modules)
+		mi->LoadAddress = 0;
+	m_ModuleList.Invalidate(FALSE);
+	m_LogSplitter.SetSinglePaneMode(SPLIT_PANE_NONE);
+	return true;
+}
+
+LRESULT CView::OnStopProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (m_Profiler)
+		m_Profiler->Stop();	// its last events (the process ending) come as usual
+	return 0;
+}
+
+LRESULT CView::OnClearLog(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	m_Log.clear();
+	m_LogList.SetItemCount(0);
+	return 0;
+}
+
+namespace {
+	// the same for every path of a file (its hard links; System32 and SysWOW64 for a 32-bit DepWalk): empty if it can't be opened
+	std::wstring FileId(std::wstring const& path) {
+		auto hFile = ::CreateFile(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, 0, nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return {};
+		FILE_ID_INFO info;
+		bool ok = ::GetFileInformationByHandleEx(hFile, FileIdInfo, &info, sizeof(info));
+		::CloseHandle(hFile);
+		if (!ok)
+			return {};
+		std::wstring id(L"0123456789abcdef0123456789abcdef");
+		static_assert(sizeof(info.FileId.Identifier) == 16);
+		for (int i = 0; i < 16; i++) {
+			id[i * 2] = L"0123456789abcdef"[info.FileId.Identifier[i] >> 4];
+			id[i * 2 + 1] = L"0123456789abcdef"[info.FileId.Identifier[i] & 15];
+		}
+		return std::to_wstring(info.VolumeSerialNumber) + L':' + id;
+	}
+}
+
+ModuleInfo* CView::FindModule(std::wstring const& path) {
+	if (auto it = m_ModulesMap.find(path); it != m_ModulesMap.end())
+		return it->second;
+	// another path of a module's file: the loader reports the name it opened a file by (ntdll.dll is ntdllmp.dll too,
+	// and a 32-bit DepWalk's System32 is SysWOW64)
+	auto id = FileId(path);
+	if (id.empty())
+		return nullptr;
+	for (; m_FileIdsDone < m_Modules.size(); m_FileIdsDone++)
+		if (auto& mi = m_Modules[m_FileIdsDone]; !mi->FullPath.empty())
+			if (auto mid = FileId(mi->FullPath); !mid.empty())
+				m_ModuleFileIds.insert({ std::move(mid), mi.get() });
+	auto it = m_ModuleFileIds.find(id);
+	return it == m_ModuleFileIds.end() ? nullptr : it->second;
+}
+
+bool CView::IsApiSetHost(std::wstring const& path) const {
+	if (m_HostModules.contains(path))
+		return true;
+	auto id = FileId(path);
+	return !id.empty() && std::ranges::any_of(m_HostModules, [&](auto& host) { return FileId(host.first) == id; });
+}
+
+ModuleInfo* CView::AddDynamicModule(std::wstring const& path, std::wstring const& caller) {
+	auto hParent = m_Tree.GetRootItem();
+	auto importer = m_TreeItems.at(hParent)->Module;
+	if (!caller.empty()) {
+		if (auto mi = FindModule(caller); mi && mi->TreeItem) {
+			hParent = mi->TreeItem;
+			importer = mi;
+		}
+	}
+	auto [hItem, m] = ParsePE(path.c_str(), hParent, -1, importer);
+	WalkPendingDelayImports();
+	auto node = std::make_unique<ModuleTreeInfo>();
+	node->Module = m;
+	node->Dynamic = true;
+	if (m->PE.IsLoaded() && !m->MachineMismatch)
+		node->Target = m;	// the exports list shows its exports; what's called through GetProcAddress isn't known
+	m_TreeItems.insert({ hItem, std::move(node) });
+	return m;
+}
+
+LRESULT CView::OnProfileEvents(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	if (!m_Profiler)
+		return 0;
+	// once it isn't running, every event is in the queue
+	bool ended = !m_Profiler->IsRunning();
+	auto events = m_Profiler->TakeEvents();
+
+	bool added = false;
+	for (auto& ev : events) {
+		if (ev.Type == ProfileEvent::Kind::ProcessStarted || ev.Type == ProfileEvent::Kind::ModuleLoaded) {
+			if (auto mi = FindModule(ev.Path))
+				mi->LoadAddress = ev.Address;
+			else if (IsApiSetHost(ev.Path))
+				ev.Text = L"the host of API sets in the tree";
+			else if (ev.Type == ProfileEvent::Kind::ModuleLoaded && !ev.Path.empty()) {
+				if (!added)
+					m_Tree.SetRedraw(FALSE);
+				AddDynamicModule(ev.Path, ev.Caller)->LoadAddress = ev.Address;
+				ev.Text = L"not in the tree: added";
+				added = true;
+			}
+		}
+		m_Log.push_back(std::move(ev));
+	}
+
+	if (added) {
+		MarkRepeatedNodes();
+		BuildSummary();
+		UpdateModuleRows();
+		Sort(m_ModuleList);
+		m_Tree.SetRedraw(TRUE);
+		Frame()->UpdateStatusBar();
+	}
+	m_ModuleList.Invalidate(FALSE);	// the load addresses
+
+	if (!events.empty()) {
+		// the newest event stays in view, unless the list was scrolled away from the end
+		int count = m_LogList.GetItemCount();
+		bool atEnd = count == 0 || m_LogList.GetTopIndex() + m_LogList.GetCountPerPage() >= count;
+		m_LogList.SetItemCountEx((int)m_Log.size(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
+		if (atEnd)
+			m_LogList.EnsureVisible((int)m_Log.size() - 1, FALSE);
+	}
+	if (ended)
+		m_Profiler.reset();
+	return 0;
+}
+
+std::wstring CView::LogTime(DWORD ms) {
+	return std::format(L"{}.{:03}", ms / 1000, ms % 1000);
+}
+
+PCWSTR CView::LogEventName(ProfileEvent const& ev) {
+	switch (ev.Type) {
+		case ProfileEvent::Kind::ProcessStarted: return L"Process started";
+		case ProfileEvent::Kind::StaticImportsLoaded: return L"Static imports loaded";
+		case ProfileEvent::Kind::ModuleLoaded: return ev.Caller.empty() ? L"Module loaded" : L"Module loaded at run time";
+		case ProfileEvent::Kind::ModuleUnloaded: return L"Module unloaded";
+		case ProfileEvent::Kind::ThreadStarted: return L"Thread started";
+		case ProfileEvent::Kind::ThreadExited: return L"Thread exited";
+		case ProfileEvent::Kind::DebugOutput: return L"Debug output";
+		case ProfileEvent::Kind::Exception:
+			if (ev.Code == EXCEPTION_BREAKPOINT || ev.Code == 0x4000001F)
+				return L"Breakpoint";
+			return ev.FirstChance ? L"First-chance exception" : L"Second-chance exception";
+		case ProfileEvent::Kind::ProcessExited: return L"Process exited";
+		case ProfileEvent::Kind::Error: return L"Error";
+	}
+	return L"";
+}
+
+std::wstring CView::LogDetails(ProfileEvent const& ev) const {
+	auto name = [](std::wstring const& path) { return path.substr(path.rfind(L'\\') + 1); };
+	switch (ev.Type) {
+		case ProfileEvent::Kind::ProcessStarted:
+			return std::format(L"{} at 0x{:X}", ev.Path, ev.Address);
+		case ProfileEvent::Kind::StaticImportsLoaded:
+			return L"The loader has mapped the program's static imports, and is about to initialize them";
+		case ProfileEvent::Kind::ModuleLoaded: {
+			auto text = std::format(L"{} at 0x{:X}", ev.Path.empty() ? L"(no name)" : ev.Path, ev.Address);
+			if (!ev.Caller.empty())
+				text += L", by " + name(ev.Caller);
+			if (!ev.Text.empty())
+				text += L" (" + ev.Text + L")";
+			return text;
+		}
+		case ProfileEvent::Kind::ModuleUnloaded:
+			return std::format(L"{} at 0x{:X}", ev.Path, ev.Address);
+		case ProfileEvent::Kind::ThreadStarted:
+			return L"at " + ev.Text;
+		case ProfileEvent::Kind::ThreadExited:
+		case ProfileEvent::Kind::ProcessExited:
+			return std::format(L"exit code {} (0x{:X})", (int)ev.Code, ev.Code);
+		case ProfileEvent::Kind::Exception:
+			return std::format(L"0x{:08X}, {}", ev.Code, ev.Text);
+		case ProfileEvent::Kind::DebugOutput:
+		case ProfileEvent::Kind::Error:
+			return ev.Text;
+	}
+	return {};
 }

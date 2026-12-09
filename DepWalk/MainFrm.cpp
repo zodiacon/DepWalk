@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "resource.h"
 #include "AboutDlg.h"
+#include "ProfileDlg.h"
 #include "SystemInfoDlg.h"
 #include "View.h"
 #include "MainFrm.h"
@@ -8,7 +9,7 @@
 #include <ToolbarHelper.h>
 #include <thread>
 
-const int WINDOW_MENU_POSITION = 6;
+const int WINDOW_MENU_POSITION = 7;
 
 static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ ID_FILE_OPEN, IDI_OPEN },
@@ -25,6 +26,9 @@ static ToolBarButtonInfo const s_ToolBarButtons[] = {
 	{ 0 },
 	{ ID_TREE_EXPANDALL, IDI_EXPAND },
 	{ ID_TREE_COLLAPSEALL, IDI_COLLAPSE },
+	{ 0 },
+	{ ID_PROFILE_START, IDI_PROFILE },
+	{ ID_PROFILE_STOP, IDI_STOP },
 	{ 0 },
 	{ ID_EDIT_FINDNEXT, IDI_FIND },
 };
@@ -73,7 +77,10 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_TREE_COLLAPSEALL, view != nullptr);
 	UIEnable(ID_TREE_EXPANDALL, view != nullptr);
 	UIEnable(ID_FILE_SAVE, view != nullptr);
-	UIEnable(ID_VIEW_REFRESH, view != nullptr);
+	UIEnable(ID_VIEW_REFRESH, view && !view->IsProfiling());
+	UIEnable(ID_PROFILE_START, view && view->CanProfile());
+	UIEnable(ID_PROFILE_STOP, view && view->IsProfiling());
+	UIEnable(ID_PROFILE_CLEARLOG, view && view->HasLog());
 	bool file = view && view->CanOpenModuleFile();
 	for (UINT id : { ID_MODULE_OPENINNEWTAB, ID_MODULE_OPENFOLDER, ID_MODULE_PROPERTIES, ID_MODULE_COPYPATH })
 		UIEnable(id, file);
@@ -338,6 +345,8 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_MODULE_OPENFOLDER, IDI_OPEN },
 		{ ID_VIEW_REFRESH, IDI_REFRESH },
 		{ ID_MODULE_COPYPATH, IDI_COPY },
+		{ ID_PROFILE_START, IDI_PROFILE },
+		{ ID_PROFILE_STOP, IDI_STOP },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
@@ -579,6 +588,23 @@ LRESULT CMainFrame::OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndC
 	auto page = m_view.GetActivePage();
 	if (page >= 0)
 		::SendMessage(m_view.GetPageHWND(page), WM_COMMAND, wID, 0);
+	return 0;
+}
+
+LRESULT CMainFrame::OnStartProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto view = ActiveView();
+	if (!view || !view->CanProfile())
+		return 0;
+	CProfileDlg dlg;
+	dlg.Program = view->GetSummary().Path;
+	dlg.Arguments = view->ProfileArguments();
+	dlg.Folder = view->ProfileFolder();
+	dlg.ClearLog = true;
+	if (dlg.DoModal() != IDOK)
+		return 0;
+	std::wstring error;
+	if (!view->StartProfiling(dlg.Arguments, dlg.Folder, dlg.ClearLog, error) && !error.empty())
+		AtlMessageBox(m_hWnd, error.c_str(), IDR_MAINFRAME, MB_ICONERROR);
 	return 0;
 }
 

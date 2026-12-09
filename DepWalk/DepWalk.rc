@@ -93,6 +93,13 @@ BEGIN
         MENUITEM "&Next Problem\tF8",           ID_MODULE_NEXTPROBLEM
         MENUITEM "&Previous Problem\tShift+F8", ID_MODULE_PREVIOUSPROBLEM
     END
+    POPUP "&Profile"
+    BEGIN
+        MENUITEM "&Start Profiling...\tF7",     ID_PROFILE_START
+        MENUITEM "S&top Profiling\tShift+F7",   ID_PROFILE_STOP
+        MENUITEM SEPARATOR
+        MENUITEM "&Clear Log",                  ID_PROFILE_CLEARLOG
+    END
     POPUP "&Tools"
     BEGIN
         MENUITEM "&System Information...",      ID_TOOLS_SYSTEMINFORMATION
@@ -173,6 +180,12 @@ IDI_REFRESH             ICON                    "res\\refresh.ico"
 
 IDI_EXPAND              ICON                    "res\\Expand.ico"
 
+IDI_PROFILE             ICON                    "res\\Profile.ico"
+
+IDI_STOP                ICON                    "res\\Stop.ico"
+
+IDI_DYNAMIC             ICON                    "res\\Dynamic.ico"
+
 
 /////////////////////////////////////////////////////////////////////////////
 //
@@ -186,6 +199,22 @@ FONT 9, "Segoe UI", 0, 0, 0x0
 BEGIN
     CONTROL         "",IDC_INFOLIST,"SysListView32",LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,7,7,366,195
     PUSHBUTTON      "&Copy All",IDC_COPYINFO,7,209,55,14
+END
+
+IDD_PROFILE DIALOGEX 0, 0, 309, 113
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Start Profiling"
+FONT 9, "Segoe UI", 0, 0, 0x0
+BEGIN
+    LTEXT           "Program:",IDC_STATIC,7,9,60,8
+    EDITTEXT        IDC_PROGRAM,70,7,232,14,ES_AUTOHSCROLL | ES_READONLY
+    LTEXT           "&Arguments:",IDC_STATIC,7,28,60,8
+    EDITTEXT        IDC_ARGS,70,26,232,14,ES_AUTOHSCROLL
+    LTEXT           "&Starting folder:",IDC_STATIC,7,47,60,8
+    EDITTEXT        IDC_FOLDER,70,45,232,14,ES_AUTOHSCROLL
+    CONTROL         "&Clear the log first",IDC_CLEARLOG,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,70,65,150,10
+    DEFPUSHBUTTON   "Start",IDOK,195,92,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,252,92,50,14
 END
 
 IDD_ABOUTBOX DIALOGEX 0, 0, 188, 81
@@ -249,6 +278,8 @@ BEGIN
     VK_RETURN,      ID_MODULE_PROPERTIES,   VIRTKEY, ALT
     VK_F3,          ID_EDIT_FINDPREVIOUS,   VIRTKEY, SHIFT
     VK_F8,          ID_MODULE_PREVIOUSPROBLEM, VIRTKEY, SHIFT
+    VK_F7,          ID_PROFILE_START,       VIRTKEY 
+    VK_F7,          ID_PROFILE_STOP,        VIRTKEY, SHIFT
 END
 
 
@@ -321,6 +352,9 @@ BEGIN
     ID_TREE_COLLAPSEALL     "Collapse the dependency tree to the opened file's imports\nCollapse All"
     ID_TREE_EXPANDALL       "Expand every node of the dependency tree\nExpand All"
     ID_MODULE_OPENINNEWTAB  "Open the module in a tab of its own, as the root of its dependency tree\nOpen in New Tab"
+    ID_PROFILE_START        "Run the program and log the modules it loads, adding the ones the tree doesn't have\nStart Profiling"
+    ID_PROFILE_STOP         "End the profiled program\nStop Profiling"
+    ID_PROFILE_CLEARLOG     "Empty the profile log\nClear Log"
     ID_MODULE_OPENFOLDER    "Open an Explorer window on the module's folder, with the file selected\nOpen Containing Folder"
     ID_MODULE_PROPERTIES    "Show the module file's properties\nProperties (Alt+Enter)"
     ID_MODULE_COPYPATH      "Copy the module's full path\nCopy Full Path"
