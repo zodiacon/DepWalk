@@ -34,6 +34,9 @@
 #define IDI_PROFILE                     226
 #define IDI_STOP                        227
 #define IDI_DYNAMIC                     228
+#define IDD_FINDFUNCTION                229
+#define IDD_COMPARE                     230
+#define IDI_COMPARE                     231
 #define IDC_VERSION                     1000
 #define IDC_COPYRIGHT                   1001
 #define IDC_SYSLINK                     1002
@@ -45,6 +48,15 @@
 #define IDC_ARGS                        1009
 #define IDC_FOLDER                      1010
 #define IDC_CLEARLOG                    1011
+#define IDC_FUNCTEXT                    1012
+#define IDC_FINDIMPORTS                 1013
+#define IDC_FINDEXPORTS                 1014
+#define IDC_COUNT                       1015
+#define IDC_RESULTS                     1016
+#define IDC_OLDER                       1017
+#define IDC_NEWER                       1018
+#define IDC_BROWSE                      1019
+#define IDC_SWAP                        1020
 #define IDC_COPYINFO                    1005
 #define ID_WINDOW_CLOSE                 32772
 #define ID_WINDOW_CLOSE_ALL             32773
@@ -72,14 +84,16 @@
 #define ID_PROFILE_START                32796
 #define ID_PROFILE_STOP                 32797
 #define ID_PROFILE_CLEARLOG             32798
+#define ID_EDIT_FINDFUNCTION            32799
+#define ID_TOOLS_COMPARE                32800
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        229
-#define _APS_NEXT_COMMAND_VALUE         32799
-#define _APS_NEXT_CONTROL_VALUE         1012
+#define _APS_NEXT_RESOURCE_VALUE        232
+#define _APS_NEXT_COMMAND_VALUE         32801
+#define _APS_NEXT_CONTROL_VALUE         1021
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

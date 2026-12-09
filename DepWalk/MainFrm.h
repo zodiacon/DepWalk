@@ -57,6 +57,8 @@ public:
 		COMMAND_ID_HANDLER(ID_MODULE_COPYPATH, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_VIEW_REFRESH, OnRefresh)
 		COMMAND_ID_HANDLER(ID_PROFILE_START, OnStartProfiling)
+		COMMAND_ID_HANDLER(ID_EDIT_FINDFUNCTION, OnFindFunction)
+		COMMAND_ID_HANDLER(ID_TOOLS_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_PROFILE_STOP, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_PROFILE_CLEARLOG, OnForwardToView)
 		COMMAND_ID_HANDLER(ID_TOOLS_SYSTEMINFORMATION, OnSystemInfo)
@@ -140,6 +142,10 @@ private:
 	// a Module menu command, for the active tab's view
 	LRESULT OnForwardToView(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnStartProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnFindFunction(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	LRESULT OnCompare(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
+	// asks for a PE file (empty: canceled)
+	std::wstring AskForFile(HWND owner);
 	LRESULT OnEditCopy(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnViewToolBar(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnViewStatusBar(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

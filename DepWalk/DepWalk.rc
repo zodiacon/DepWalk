@@ -70,6 +70,8 @@ BEGIN
         MENUITEM "&Find\tCtrl+F",               ID_EDIT_FIND
         MENUITEM "Find &Next\tF3",              ID_EDIT_FINDNEXT
         MENUITEM "Find &Previous\tShift+F3",    ID_EDIT_FINDPREVIOUS
+        MENUITEM SEPARATOR
+        MENUITEM "Find F&unction...\tCtrl+Shift+F", ID_EDIT_FINDFUNCTION
     END
     POPUP "&View"
     BEGIN
@@ -102,6 +104,8 @@ BEGIN
     END
     POPUP "&Tools"
     BEGIN
+        MENUITEM "&Compare...",                 ID_TOOLS_COMPARE
+        MENUITEM SEPARATOR
         MENUITEM "&System Information...",      ID_TOOLS_SYSTEMINFORMATION
     END
     POPUP "&Options"
@@ -186,6 +190,8 @@ IDI_STOP                ICON                    "res\\Stop.ico"
 
 IDI_DYNAMIC             ICON                    "res\\Dynamic.ico"
 
+IDI_COMPARE             ICON                    "res\\Compare.ico"
+
 
 /////////////////////////////////////////////////////////////////////////////
 //
@@ -215,6 +221,39 @@ BEGIN
     CONTROL         "&Clear the log first",IDC_CLEARLOG,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,70,65,150,10
     DEFPUSHBUTTON   "Start",IDOK,195,92,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,252,92,50,14
+END
+
+IDD_FINDFUNCTION DIALOGEX 0, 0, 460, 270
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+CAPTION "Find Function"
+FONT 9, "Segoe UI", 0, 0, 0x0
+BEGIN
+    LTEXT           "&Function name:",IDC_STATIC,7,10,55,8
+    EDITTEXT        IDC_FUNCTEXT,64,7,256,14,ES_AUTOHSCROLL
+    CONTROL         "&Imports",IDC_FINDIMPORTS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,330,9,55,10
+    CONTROL         "&Exports",IDC_FINDEXPORTS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,390,9,55,10
+    LTEXT           "",IDC_COUNT,7,27,446,8
+    CONTROL         "",IDC_RESULTS,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA | WS_BORDER | WS_TABSTOP,7,39,446,204
+    DEFPUSHBUTTON   "&Go To",IDOK,349,249,50,14
+    PUSHBUTTON      "Close",IDCANCEL,403,249,50,14
+END
+
+IDD_COMPARE DIALOGEX 0, 0, 480, 290
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+CAPTION "Compare"
+FONT 9, "Segoe UI", 0, 0, 0x0
+BEGIN
+    LTEXT           "&Older:",IDC_STATIC,7,10,30,8
+    COMBOBOX        IDC_OLDER,40,7,326,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Browse...",IDC_BROWSE,373,6,50,14
+    LTEXT           "&Newer:",IDC_STATIC,7,28,30,8
+    COMBOBOX        IDC_NEWER,40,25,326,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Swap",IDC_SWAP,373,24,50,14
+    LTEXT           "",IDC_COUNT,7,45,466,8
+    CONTROL         "",IDC_RESULTS,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA | WS_BORDER | WS_TABSTOP,7,57,466,206
+    PUSHBUTTON      "&Copy All",IDC_COPYINFO,7,269,55,14
+    DEFPUSHBUTTON   "&Go To",IDOK,369,269,50,14
+    PUSHBUTTON      "Close",IDCANCEL,423,269,50,14
 END
 
 IDD_ABOUTBOX DIALOGEX 0, 0, 188, 81
@@ -280,6 +319,7 @@ BEGIN
     VK_F8,          ID_MODULE_PREVIOUSPROBLEM, VIRTKEY, SHIFT
     VK_F7,          ID_PROFILE_START,       VIRTKEY 
     VK_F7,          ID_PROFILE_STOP,        VIRTKEY, SHIFT
+    "F",            ID_EDIT_FINDFUNCTION,   VIRTKEY, SHIFT, CONTROL
 END
 
 
@@ -355,6 +395,8 @@ BEGIN
     ID_PROFILE_START        "Run the program and log the modules it loads, adding the ones the tree doesn't have\nStart Profiling"
     ID_PROFILE_STOP         "End the profiled program\nStop Profiling"
     ID_PROFILE_CLEARLOG     "Empty the profile log\nClear Log"
+    ID_EDIT_FINDFUNCTION    "Search every module's imports and exports by name or ordinal\nFind Function"
+    ID_TOOLS_COMPARE        "Compare two open files' modules, versions, imports and exports\nCompare"
     ID_MODULE_OPENFOLDER    "Open an Explorer window on the module's folder, with the file selected\nOpen Containing Folder"
     ID_MODULE_PROPERTIES    "Show the module file's properties\nProperties (Alt+Enter)"
     ID_MODULE_COPYPATH      "Copy the module's full path\nCopy Full Path"

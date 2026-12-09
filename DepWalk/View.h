@@ -130,6 +130,25 @@ public:
 	std::wstring const& ProfileArguments() const;
 	std::wstring ProfileFolder() const;
 
+	// a function that a module imports or exports (FindFunctions)
+	struct FunctionMatch {
+		enum class Kind { Import, DelayImport, Export, ForwardedExport };
+		Kind Type;
+		std::string Name;				// empty: by ordinal only
+		DWORD Ordinal{ 0 };				// 0: none (imports by name)
+		ModuleInfo const* Module{};		// imports: the module (or API set) it's imported from; exports: the exporting module
+		ModuleInfo const* Importer{};	// imports: the module that imports it
+		std::string Forwarder;			// a forwarded export's target
+		HTREEITEM Node{};				// the node whose imports or exports list has it
+	};
+	// the imports (one per importing module) and exports whose names contain text, in any case; "#n" finds ordinal n
+	std::vector<FunctionMatch> FindFunctions(std::wstring const& text, bool imports, bool exports) const;
+	// selects the match's node and its row in the imports or exports list (clearing the find box if that hides it)
+	void GoToFunction(FunctionMatch const& match);
+	// selects the module's first node
+	void SelectModule(ModuleInfo const* mi);
+	std::vector<std::unique_ptr<ModuleInfo>> const& GetModules() const;
+
 	// lf: the setting, at 96 DPI (no face name: the system's control font); makes the font for dpi
 	static void SetAppFont(LOGFONT const& lf, UINT dpi);
 

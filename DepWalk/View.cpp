@@ -2001,3 +2001,104 @@ std::wstring CView::LogDetails(ProfileEvent const& ev) const {
 	}
 	return {};
 }
+
+//
+// searching every module's imports and exports
+//
+std::vector<CView::FunctionMatch> CView::FindFunctions(std::wstring const& text, bool imports, bool exports) const {
+	std::vector<FunctionMatch> matches;
+	if (text.empty())
+		return matches;
+	// "#n": the ordinal
+	std::optional<DWORD> ordinal;
+	if (text.size() > 1 && text[0] == L'#' && std::all_of(text.begin() + 1, text.end(), iswdigit) && text.size() < 8)
+		ordinal = std::stoul(text.substr(1));
+	CStringA needle(text.c_str());	// function names are ASCII
+	auto isMatch = [&](std::string const& name, DWORD ord) {
+		if (ordinal)
+			return ord == *ordinal;
+		return !name.empty() && ::StrStrIA(name.c_str(), needle) != nullptr;
+	};
+
+	if (imports) {
+		// each importer's import table is under its first node only; forwarded nodes repeat imports bound elsewhere
+		for (auto& [hItem, node] : m_TreeItems) {
+			if (node->Forwarded || node->Imports.empty())
+				continue;
+			ModuleInfo const* importer = nullptr;
+			if (auto hParent = m_Tree.GetParentItem(hItem))
+				if (auto it = m_TreeItems.find(hParent); it != m_TreeItems.end())
+					importer = it->second->Module;
+			for (auto& func : node->Imports) {
+				DWORD ord = func.Ordinal.value_or(0);
+				if (isMatch(func.FuncName, ord))
+					matches.push_back({ node->DelayLoad ? FunctionMatch::Kind::DelayImport : FunctionMatch::Kind::Import,
+						func.FuncName, ord, node->Module, importer, {}, hItem });
+			}
+		}
+	}
+	if (exports) {
+		for (auto& mi : m_Modules) {
+			if (!mi->TreeItem)
+				continue;
+			for (auto& exp : mi->Exports)
+				if (isMatch(exp.FuncName, exp.Ordinal))
+					matches.push_back({ exp.ForwarderName.empty() ? FunctionMatch::Kind::Export : FunctionMatch::Kind::ForwardedExport,
+						exp.FuncName, exp.Ordinal, mi.get(), nullptr, exp.ForwarderName, mi->TreeItem });
+		}
+	}
+	return matches;
+}
+
+void CView::GoToFunction(FunctionMatch const& match) {
+	if (!match.Node)
+		return;
+	m_Tree.EnsureVisible(match.Node);
+	m_Tree.SelectItem(match.Node);	// fills the lists for the node
+	auto node = SelectedNode();
+	if (!node)
+		return;
+	bool import = match.Type == FunctionMatch::Kind::Import || match.Type == FunctionMatch::Kind::DelayImport;
+	// rows change order with sorting, so the function is found by name and ordinal
+	auto findRow = [&]() -> int {
+		if (import) {
+			for (size_t row = 0; row < m_ImportRows.size(); row++)
+				if (auto& func = node->Imports[m_ImportRows[row]]; func.FuncName == match.Name && func.Ordinal.value_or(0) == match.Ordinal)
+					return (int)row;
+		}
+		else {
+			auto& exports = ExportsOf(*node);
+			for (size_t row = 0; row < m_ExportRows.size(); row++)
+				if (auto& exp = exports[m_ExportRows[row]]; exp.FuncName == match.Name && exp.Ordinal == match.Ordinal)
+					return (int)row;
+		}
+		return -1;
+	};
+	int row = findRow();
+	if (row < 0 && !m_Filter.empty()) {
+		// filtered out: the find box is cleared to show it
+		Frame()->ClearFind();
+		row = findRow();
+	}
+	auto& list = import ? m_ImportsList : m_ExportsList;
+	if (row < 0) {
+		m_Tree.SetFocus();
+		return;
+	}
+	list.SetItemState(-1, 0, LVIS_SELECTED);
+	list.SetItemState(row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+	list.EnsureVisible(row, FALSE);
+	list.SetFocus();
+}
+
+void CView::SelectModule(ModuleInfo const* mi) {
+	if (!mi || !mi->TreeItem)
+		return;
+	m_Tree.EnsureVisible(mi->TreeItem);
+	m_Tree.SelectItem(mi->TreeItem);
+	m_Tree.SetFocus();
+}
+
+std::vector<std::unique_ptr<ModuleInfo>> const& CView::GetModules() const {
+	return m_Modules;
+}

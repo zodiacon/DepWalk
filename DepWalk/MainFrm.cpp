@@ -2,6 +2,8 @@
 #include "resource.h"
 #include "AboutDlg.h"
 #include "ProfileDlg.h"
+#include "FindFunctionDlg.h"
+#include "CompareDlg.h"
 #include "SystemInfoDlg.h"
 #include "View.h"
 #include "MainFrm.h"
@@ -81,6 +83,8 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_PROFILE_START, view && view->CanProfile());
 	UIEnable(ID_PROFILE_STOP, view && view->IsProfiling());
 	UIEnable(ID_PROFILE_CLEARLOG, view && view->HasLog());
+	UIEnable(ID_EDIT_FINDFUNCTION, view != nullptr);
+	UIEnable(ID_TOOLS_COMPARE, view != nullptr);
 	bool file = view && view->CanOpenModuleFile();
 	for (UINT id : { ID_MODULE_OPENINNEWTAB, ID_MODULE_OPENFOLDER, ID_MODULE_PROPERTIES, ID_MODULE_COPYPATH })
 		UIEnable(id, file);
@@ -347,6 +351,8 @@ void CMainFrame::InitMenu(HMENU hMenu) {
 		{ ID_MODULE_COPYPATH, IDI_COPY },
 		{ ID_PROFILE_START, IDI_PROFILE },
 		{ ID_PROFILE_STOP, IDI_STOP },
+		{ ID_EDIT_FINDFUNCTION, IDI_FUNC },
+		{ ID_TOOLS_COMPARE, IDI_COMPARE },
 	};
 
 	// menus are drawn at the frame's DPI (context menus too: they're shown over it)
@@ -469,15 +475,18 @@ LRESULT CMainFrame::OnFileExit(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 }
 
 LRESULT CMainFrame::OnFileOpen(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	if (auto path = AskForFile(m_hWnd); !path.empty())
+		OpenFile(path.c_str());
+	return 0;
+}
+
+std::wstring CMainFrame::AskForFile(HWND owner) {
 	CSimpleFileDialog dlg(TRUE, nullptr, nullptr, OFN_EXPLORER | OFN_ENABLESIZING,
-		L"PE Files\0*.exe;*.dll;*.ocx;*.efi\0All Files\0*.*\0", m_hWnd);
+		L"PE Files\0*.exe;*.dll;*.ocx;*.efi\0All Files\0*.*\0", owner);
 	WTLHelper::SuspendHook();
 	auto ok = dlg.DoModal() == IDOK;
 	WTLHelper::ResumeHook();
-	if (ok)
-		OpenFile(dlg.m_szFileName);
-
-	return 0;
+	return ok ? dlg.m_szFileName : L"";
 }
 
 LRESULT CMainFrame::OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
@@ -605,6 +614,47 @@ LRESULT CMainFrame::OnStartProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*
 	std::wstring error;
 	if (!view->StartProfiling(dlg.Arguments, dlg.Folder, dlg.ClearLog, error) && !error.empty())
 		AtlMessageBox(m_hWnd, error.c_str(), IDR_MAINFRAME, MB_ICONERROR);
+	return 0;
+}
+
+LRESULT CMainFrame::OnFindFunction(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	CFindFunctionDlg dlg(*view);
+	if (dlg.DoModal() == IDOK)
+		view->GoToFunction(dlg.Chosen());
+	return 0;
+}
+
+LRESULT CMainFrame::OnCompare(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/, BOOL& /*bHandled*/) {
+	auto active = ActiveView();
+	if (!active)
+		return 0;
+	std::vector<CCompareDlg::Tab> tabs;
+	int newer = 0;
+	for (int i = 0; i < m_view.GetPageCount(); i++) {
+		auto view = (CView*)m_view.GetPageData(i);
+		if (view == active)
+			newer = (int)tabs.size();
+		tabs.push_back({ view, view->GetSummary().Path });
+	}
+	// the tab before the active one, as the older (a file opened later is usually the newer build)
+	int older = tabs.size() < 2 ? newer : (newer > 0 ? newer - 1 : 1);
+	CCompareDlg dlg(std::move(tabs), older, newer, [this]() -> CView* {
+		auto path = AskForFile(::GetActiveWindow());	// the dialog's
+		if (path.empty() || !OpenFile(path.c_str()))
+			return nullptr;
+		return ActiveView();
+	});
+	if (dlg.DoModal() == IDOK && dlg.GoToView) {
+		for (int i = 0; i < m_view.GetPageCount(); i++)
+			if (m_view.GetPageData(i) == dlg.GoToView) {
+				m_view.SetActivePage(i);
+				break;
+			}
+		dlg.GoToView->SelectModule(dlg.GoToModule);
+	}
 	return 0;
 }
 
