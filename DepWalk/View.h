@@ -30,6 +30,7 @@ struct ModuleInfo {
 	int Icon{ 0 };
 	bool IsApiSet{ false };
 	bool MachineMismatch{ false };	// resolved to an image of another architecture
+	std::wstring SearchNote;		// what changed the search for it, if anything (for its first importer)
 	std::wstring ApiSetHost;
 	mutable ULONG64 FileTime{ 0 };
 	CString const& GetFileTime() const;

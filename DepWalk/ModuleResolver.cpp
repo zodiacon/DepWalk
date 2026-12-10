@@ -41,6 +41,51 @@ namespace {
 		return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 	}
 
+	bool DirectoryExists(std::wstring const& path) {
+		auto attr = ::GetFileAttributes(path.c_str());
+		return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+	}
+
+	// the image's file header's characteristics (0 if it can't be read)
+	WORD ReadCharacteristics(std::wstring const& path) {
+		HANDLE hFile = ::CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (hFile == INVALID_HANDLE_VALUE)
+			return 0;
+		WORD characteristics = 0;
+		IMAGE_DOS_HEADER dos;
+		DWORD bytes;
+		if (::ReadFile(hFile, &dos, sizeof(dos), &bytes, nullptr) && bytes == sizeof(dos) && dos.e_magic == IMAGE_DOS_SIGNATURE &&
+			::SetFilePointer(hFile, dos.e_lfanew, nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER) {
+			struct {
+				DWORD Signature;
+				IMAGE_FILE_HEADER FileHeader;
+			} nt;
+			if (::ReadFile(hFile, &nt, sizeof(nt), &bytes, nullptr) && bytes == sizeof(nt) && nt.Signature == IMAGE_NT_SIGNATURE)
+				characteristics = nt.FileHeader.Characteristics;
+		}
+		::CloseHandle(hFile);
+		return characteristics;
+	}
+
+	bool HasManifest(std::wstring const& exe) {
+		if (FileExists(exe + L".manifest"))
+			return true;
+		auto hModule = ::LoadLibraryEx(exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+		if (!hModule)
+			return false;
+		bool found = ::FindResource(hModule, MAKEINTRESOURCE(1), RT_MANIFEST) != nullptr;
+		::FreeLibrary(hModule);
+		return found;
+	}
+
+	// DevOverrideEnable: .local is honored even for programs with a manifest
+	bool DevOverrideEnabled() {
+		CRegKey key;
+		DWORD value = 0;
+		return key.Open(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options", KEY_READ) == ERROR_SUCCESS &&
+			key.QueryDWORDValue(L"DevOverrideEnable", value) == ERROR_SUCCESS && value != 0;
+	}
+
 	std::wstring TrimSlash(std::wstring dir) {
 		while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
 			dir.pop_back();
@@ -164,6 +209,15 @@ ModuleResolver::ModuleResolver(std::wstring_view imagePath, WORD machine, bool k
 		m_ProcessContext = CreateContext(m_ImagePath, 1);
 		if (m_ProcessContext.IsEmpty())
 			m_ProcessContext = CreateContext(m_ImagePath + L".manifest", 0);
+
+		//
+		// .local: only for a program (a DLL opened by itself has no process), and ignored if it has a manifest
+		// (unless DevOverrideEnable is set). A folder is searched first; a file puts the program's folder first
+		//
+		auto dotLocal = m_ImagePath + L".local";
+		bool exists = DirectoryExists(dotLocal) || FileExists(dotLocal);
+		if (exists && !(ReadCharacteristics(m_ImagePath) & IMAGE_FILE_DLL) && (!HasManifest(m_ImagePath) || DevOverrideEnabled()))
+			m_DotLocalDir = DirectoryExists(dotLocal) ? dotLocal : m_AppDir;
 	}
 }
 
@@ -396,10 +450,21 @@ std::wstring const& ModuleResolver::SystemDirectory() const {
 	return m_SystemDir;
 }
 
-std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view name, std::wstring const& importer) const {
+std::wstring const& ModuleResolver::DotLocalDirectory() const {
+	return m_DotLocalDir;
+}
+
+std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view name, std::wstring const& importer, WORD loadFlags) const {
+	// .local redirection comes before side-by-side, for every module but the known DLLs
+	if (!m_KernelMode && !m_DotLocalDir.empty() && !IsKnownDll(name))
+		if (auto result = Probe(m_DotLocalDir, name); result && !result->MachineMismatch) {
+			result->DotLocal = true;
+			return result;
+		}
+
 	//
-	// side-by-side first: the importer's own manifest (a DLL's), then the process's. The search below doesn't
-	// depend on the importer, so it's cached by name alone
+	// side-by-side next: the importer's own manifest (a DLL's), then the process's. The search below doesn't
+	// depend on the importer (unless it has dependent load flags), so it's cached by name alone
 	//
 	if (!m_KernelMode) {
 		std::wstring file(name);
@@ -413,6 +478,16 @@ std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view 
 				return Result{ *path, false, true };
 	}
 
+	if (!m_KernelMode && (loadFlags & SearchFlags)) {
+		auto importerDir = importer.empty() ? m_AppDir : importer.substr(0, importer.find_last_of(L"\\/"));
+		auto key = std::format(L"{:X}|{}|{}", loadFlags & SearchFlags, (loadFlags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR) ? importerDir : L"", name);
+		if (auto it = m_RestrictedCache.find(key); it != m_RestrictedCache.end())
+			return it->second;
+		auto result = SearchRestricted(name, importerDir, loadFlags);
+		m_RestrictedCache.insert({ std::move(key), result });
+		return result;
+	}
+
 	std::wstring key(name);
 	if (auto it = m_Cache.find(key); it != m_Cache.end())
 		return it->second;
@@ -420,6 +495,45 @@ std::optional<ModuleResolver::Result> ModuleResolver::Resolve(std::wstring_view 
 	auto result = Search(name);
 	m_Cache.insert({ std::move(key), result });
 	return result;
+}
+
+std::optional<ModuleResolver::Result> ModuleResolver::Probe(std::wstring const& dir, std::wstring_view name) const {
+	if (dir.empty())
+		return std::nullopt;
+	auto path = dir + L"\\" + std::wstring(name);
+	if (!FileExists(path))
+		return std::nullopt;
+	auto machine = ReadMachine(path.c_str());
+	return Result{ path, !(machine && IsCompatibleMachine(m_Machine, *machine)) };
+}
+
+//
+// with the importer's LOAD_LIBRARY_SEARCH_* flags: the known DLLs as always, then only the folders the flags name,
+// in LoadLibraryEx's order (USER_DIRS adds nothing: a program adds those folders at run time)
+//
+std::optional<ModuleResolver::Result> ModuleResolver::SearchRestricted(std::wstring_view name, std::wstring const& importerDir, WORD loadFlags) const {
+	std::vector<std::wstring const*> dirs;
+	if (IsKnownDll(name))
+		dirs.push_back(&m_SystemDir);
+	if (loadFlags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)
+		dirs.push_back(&importerDir);
+	if (loadFlags & (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
+		dirs.push_back(&m_AppDir);
+	if (loadFlags & (LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | 0x4000))	// 0x4000: SYSTEM32_NO_FORWARDER
+		dirs.push_back(&m_SystemDir);
+
+	std::optional<Result> mismatch;
+	for (auto dir : dirs) {
+		auto result = Probe(*dir, name);
+		if (!result)
+			continue;
+		result->Restricted = true;
+		if (!result->MachineMismatch)
+			return result;
+		if (!mismatch)
+			mismatch = result;
+	}
+	return mismatch;
 }
 
 std::optional<ModuleResolver::Result> ModuleResolver::Search(std::wstring_view name) const {
@@ -446,16 +560,13 @@ std::optional<ModuleResolver::Result> ModuleResolver::Search(std::wstring_view n
 	//
 	std::optional<Result> mismatch;
 	for (auto dir : dirs) {
-		if (dir->empty())
+		auto result = Probe(*dir, name);
+		if (!result)
 			continue;
-		auto path = *dir + L"\\" + std::wstring(name);
-		if (!FileExists(path))
-			continue;
-		auto machine = ReadMachine(path.c_str());
-		if (machine && IsCompatibleMachine(m_Machine, *machine))
-			return Result{ path };
+		if (!result->MachineMismatch)
+			return result;
 		if (!mismatch)
-			mismatch = Result{ path, true };
+			mismatch = result;
 	}
 	return mismatch;
 }

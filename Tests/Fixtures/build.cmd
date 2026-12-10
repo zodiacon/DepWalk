@@ -17,6 +17,10 @@ lib /nologo "/def:%SRC%StubKernel32.def" "/out:%OBJ%\StubKernel32.lib" /machine:
 lib /nologo "/def:%SRC%StubGone.def" "/out:%OBJ%\StubGone.lib" /machine:%MACHINE% >nul || exit /b 1
 call :dll FixtureLib "%OUT%" "%OBJ%\StubKernel32.lib" "%OBJ%\StubGone.lib" || exit /b 1
 call :exe FixtureApp "%OBJ%\FixtureLib.lib" "%OBJ%\FixtureGone.lib" "%OBJ%\FixtureDelay.lib" || exit /b 1
+rem dependent load flags: System32 only, so FixtureLib beside it isn't found; then the application's folder too
+cl %CLFLAGS% /MT "/Fo%OBJ%\FixtureFlags.obj" "%SRC%FixtureFlags.cpp" || exit /b 1
+link /nologo /incremental:no /subsystem:console /dependentloadflag:0x800 "/out:%OUT%\FixtureFlags.exe" "%OBJ%\FixtureFlags.obj" "%OBJ%\FixtureLib.lib" || exit /b 1
+link /nologo /incremental:no /subsystem:console /dependentloadflag:0xA00 "/out:%OUT%\FixtureFlagsApp.exe" "%OBJ%\FixtureFlags.obj" "%OBJ%\FixtureLib.lib" || exit /b 1
 cl %CLFLAGS% /Zl "/Fo%OBJ%\FixtureClean.obj" "%SRC%FixtureClean.cpp" || exit /b 1
 link /nologo /incremental:no /nodefaultlib /entry:Start /subsystem:console "/out:%OUT%\FixtureClean.exe" "%OBJ%\FixtureClean.obj" "%OBJ%\FixtureLib.lib" || exit /b 1
 rem with a PDB, unoptimized, so the profiler's callers are named after its functions

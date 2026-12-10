@@ -10,10 +10,18 @@
 // The search runs for the target's architecture and directory, not DepWalk's own, and nothing is loaded
 // into DepWalk's process.
 //
-// User mode (SafeDllSearchMode, the default): side-by-side (SxS) redirection, KnownDLLs, the image's directory,
-// the system directory, the 16-bit system directory, the Windows directory, then PATH. Not modeled: .local
-// redirection, the system default activation context, the target's current directory, and what the target does
-// at run time (AddDllDirectory/SetDllDirectory, activating contexts of its own before LoadLibrary).
+// User mode (SafeDllSearchMode, the default): .local redirection, side-by-side (SxS) redirection, KnownDLLs, the
+// image's directory, the system directory, the 16-bit system directory, the Windows directory, then PATH. Not
+// modeled: the system default activation context, the target's current directory, and what the target does at run
+// time (AddDllDirectory/SetDllDirectory, activating contexts of its own before LoadLibrary).
+//
+// .local: an EXE with app.exe.local beside it (honored only without a manifest, unless DevOverrideEnable is set
+// under Image File Execution Options): a folder of that name is searched first, and a file of that name makes the
+// EXE's own folder come first. KnownDLLs aren't redirected.
+//
+// Dependent load flags (the importer's load configuration, /DEPENDENTLOADFLAG): with LOAD_LIBRARY_SEARCH_* flags,
+// a module's imports are searched for, after redirection and KnownDLLs, only in the importer's folder
+// (DLL_LOAD_DIR), the application's folder (APPLICATION_DIR) and the system directory (SYSTEM32), in that order.
 //
 // SxS: the target's activation context is made by Windows (CreateActCtx) from the image's manifest: an EXE's
 // RT_MANIFEST resource 1 (or an external app.exe.manifest), for the target's architecture, which every module's
@@ -27,6 +35,8 @@ public:
 		std::wstring Path;
 		bool MachineMismatch{ false };	// the only file found is for another architecture
 		bool SideBySide{ false };		// redirected by an activation context
+		bool DotLocal{ false };			// redirected by app.exe.local
+		bool Restricted{ false };		// searched for with the importer's dependent load flags
 	};
 
 	ModuleResolver(std::wstring_view imagePath, WORD machine, bool kernelMode);
@@ -34,8 +44,17 @@ public:
 	ModuleResolver(ModuleResolver const&) = delete;
 	ModuleResolver& operator=(ModuleResolver const&) = delete;
 
-	// importer: the full path of the module whose import this is (empty: the image's own)
-	std::optional<Result> Resolve(std::wstring_view name, std::wstring const& importer = {}) const;
+	// importer: the full path of the module whose import this is (empty: the image's own);
+	// loadFlags: its load configuration's DependentLoadFlags
+	std::optional<Result> Resolve(std::wstring_view name, std::wstring const& importer = {}, WORD loadFlags = 0) const;
+
+	// whether a module's dependent load flags replace the standard search order for its imports
+	static bool IsSearchRestricted(WORD loadFlags) {
+		return (loadFlags & SearchFlags) != 0;
+	}
+
+	// the .local redirection in effect: the folder searched first, or the EXE's own folder (a file); empty for none
+	std::wstring const& DotLocalDirectory() const;
 
 	WORD Machine() const;
 	std::wstring const& SystemDirectory() const;
@@ -54,8 +73,15 @@ public:
 	static NameSet const& KnownDlls(bool wow);
 
 private:
+	// the LOAD_LIBRARY_SEARCH_* flags that replace the standard search order
+	// (0x4000 is LOAD_LIBRARY_SEARCH_SYSTEM32_NO_FORWARDER, newer than the SDK's 0x0A00 headers)
+	static constexpr WORD SearchFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+		LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | 0x4000;
 
 	std::optional<Result> Search(std::wstring_view name) const;
+	std::optional<Result> SearchRestricted(std::wstring_view name, std::wstring const& importerDir, WORD loadFlags) const;
+	// the file in the folder, if it's there (MachineMismatch: only for another architecture)
+	std::optional<Result> Probe(std::wstring const& dir, std::wstring_view name) const;
 	bool IsKnownDll(std::wstring_view name) const;
 	//
 	// Windows makes activation contexts only for the calling process's architecture. For a target of another one
@@ -85,7 +111,8 @@ private:
 	bool m_Wow{ false };	// 32-bit target on a 64-bit OS
 	std::wstring m_AppDir, m_SystemDir, m_System16Dir, m_WindowsDir, m_DriversDir;
 	std::vector<std::wstring> m_PathDirs;
-	mutable std::map<std::wstring, std::optional<Result>, LessNoCase> m_Cache;
+	std::wstring m_DotLocalDir;
+	mutable std::map<std::wstring, std::optional<Result>, LessNoCase> m_Cache, m_RestrictedCache;
 	std::wstring m_ImagePath;
 	bool m_NativeContexts{ false };		// the target is DepWalk's architecture: Windows makes the contexts
 	SxsContext m_ProcessContext;		// from the image's manifest, if it has one

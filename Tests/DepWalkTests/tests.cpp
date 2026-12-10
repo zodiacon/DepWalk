@@ -22,6 +22,7 @@
 #include <fstream>
 #include <sstream>
 #include <functional>
+#include <filesystem>
 
 CAppModule _Module;		// DepWalk's pch.h declares it
 
@@ -137,15 +138,8 @@ public:
 		::CreateDirectory(m_Path.c_str(), nullptr);
 	}
 	~TempDir() {
-		WIN32_FIND_DATA fd;
-		if (auto hFind = ::FindFirstFile((m_Path + L"\\*").c_str(), &fd); hFind != INVALID_HANDLE_VALUE) {
-			do {
-				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-					::DeleteFile((m_Path + L"\\" + fd.cFileName).c_str());
-			} while (::FindNextFile(hFind, &fd));
-			::FindClose(hFind);
-		}
-		::RemoveDirectory(m_Path.c_str());
+		std::error_code error;
+		std::filesystem::remove_all(m_Path, error);
 	}
 	std::wstring File(PCWSTR name) const {
 		return m_Path + L"\\" + name;
@@ -562,6 +556,119 @@ TEST(Resolver_SkipsOtherArchitecture) {
 		CHECK_STR(mismatch->Path, dir.File(L"OtherOnly.dll"));
 }
 
+// runs the program to its end (10 seconds at most) and returns its exit code: STATUS_DLL_NOT_FOUND if the loader
+// didn't find an import. The error mode is inherited, so the loader shows no message box for that
+static std::optional<DWORD> RunProgram(std::wstring const& exe) {
+	auto mode = ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+	STARTUPINFO si{ sizeof(si) };
+	PROCESS_INFORMATION pi;
+	auto cmd = L"\"" + exe + L"\"";
+	bool started = ::CreateProcess(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+	::SetErrorMode(mode);
+	if (!started)
+		return std::nullopt;
+	std::optional<DWORD> code;
+	if (::WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0) {
+		DWORD exit;
+		if (::GetExitCodeProcess(pi.hProcess, &exit))
+			code = exit;
+	}
+	else
+		::TerminateProcess(pi.hProcess, 1);
+	::CloseHandle(pi.hThread);
+	::CloseHandle(pi.hProcess);
+	return code;
+}
+
+constexpr DWORD DllNotFound = 0xC0000135;	// STATUS_DLL_NOT_FOUND
+
+TEST(Resolver_DependentLoadFlags) {
+	// System32 only: FixtureLib, beside the program, isn't found, and the program doesn't start
+	auto exe = Fixture(L"FixtureFlags.exe");
+	auto pe = OpenPE(exe);
+	auto& config = pe.GetLoadConfig();
+	CHECK(config && config->DependentLoadFlags == LOAD_LIBRARY_SEARCH_SYSTEM32);
+	ModuleResolver resolver(exe, Machine, false);
+	CHECK(!resolver.Resolve(L"FixtureLib.dll", exe, LOAD_LIBRARY_SEARCH_SYSTEM32));
+	auto kernel32 = resolver.Resolve(L"kernel32.dll", exe, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	CHECK(kernel32 && _wcsicmp(kernel32->Path.c_str(), (resolver.SystemDirectory() + L"\\kernel32.dll").c_str()) == 0);
+	// without the flags, the standard search finds it beside the program
+	auto standard = resolver.Resolve(L"FixtureLib.dll", exe);
+	CHECK(standard && !standard->Restricted);
+	CHECK(RunProgram(exe) == DllNotFound);
+
+	// the application's folder too: found, and it runs
+	auto app = Fixture(L"FixtureFlagsApp.exe");
+	CHECK(OpenPE(app).GetLoadConfig()->DependentLoadFlags == (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
+	ModuleResolver appResolver(app, Machine, false);
+	auto lib = appResolver.Resolve(L"FixtureLib.dll", app, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	CHECK(lib && lib->Restricted);
+	if (lib)
+		CHECK_STR(lib->Path, Fixture(L"FixtureLib.dll"));
+	CHECK(RunProgram(app) == 0);
+
+	// the DLL's folder: the importer's, not the program's
+	TempDir dir;
+	::CreateDirectory(dir.File(L"sub").c_str(), nullptr);
+	auto importer = dir.Copy(Fixture(L"FixtureLib.dll"), L"sub\\Importer.dll");
+	dir.Copy(Fixture(L"FixtureLib.dll"), L"sub\\Neighbor.dll");
+	ModuleResolver dllResolver(Fixture(L"FixtureApp.exe"), Machine, false);
+	auto neighbor = dllResolver.Resolve(L"Neighbor.dll", importer, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
+	CHECK(neighbor && neighbor->Restricted);
+	if (neighbor)
+		CHECK_STR(neighbor->Path, dir.File(L"sub\\Neighbor.dll"));
+	CHECK(!dllResolver.Resolve(L"Neighbor.dll", importer, LOAD_LIBRARY_SEARCH_SYSTEM32));
+}
+
+// whether the program has a manifest, embedded or beside it, which turns .local off (without DevOverrideEnable)
+static bool DotLocalHonored(std::wstring const& exe) {
+	CRegKey key;
+	DWORD value = 0;
+	if (key.Open(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options", KEY_READ) == ERROR_SUCCESS &&
+		key.QueryDWORDValue(L"DevOverrideEnable", value) == ERROR_SUCCESS && value)
+		return true;
+	if (FileExists(exe + L".manifest"))
+		return false;
+	auto hModule = ::LoadLibraryEx(exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+	bool manifest = hModule && ::FindResource(hModule, MAKEINTRESOURCE(1), RT_MANIFEST);
+	if (hModule)
+		::FreeLibrary(hModule);
+	return !manifest;
+}
+
+TEST(Resolver_DotLocal) {
+	// FixtureLib only in App.exe.local: found there, if .local is honored, and the program agrees
+	TempDir dir;
+	auto exe = dir.Copy(Fixture(L"FixtureClean.exe"), L"App.exe");
+	::CreateDirectory(dir.File(L"App.exe.local").c_str(), nullptr);
+	auto redirected = dir.Copy(Fixture(L"FixtureLib.dll"), L"App.exe.local\\FixtureLib.dll");
+	dir.Copy(SystemFile(L"kernel32.dll"), L"App.exe.local\\kernel32.dll");
+	ModuleResolver resolver(exe, Machine, false);
+	auto lib = resolver.Resolve(L"FixtureLib.dll", exe);
+	auto honored = DotLocalHonored(exe);
+	if (honored) {
+		CHECK_STR(resolver.DotLocalDirectory(), dir.File(L"App.exe.local"));
+		CHECK(lib && lib->DotLocal);
+		if (lib)
+			CHECK_STR(lib->Path, redirected);
+		CHECK(RunProgram(exe) == 3);	// Add(1, 2)
+	}
+	else {
+		wprintf(L"        (the program has a manifest: .local is ignored)\n");
+		CHECK(resolver.DotLocalDirectory().empty());
+		CHECK(!lib);
+		CHECK(RunProgram(exe) == DllNotFound);
+	}
+	// a known DLL isn't redirected
+	auto kernel32 = resolver.Resolve(L"kernel32.dll", exe);
+	CHECK(kernel32 && !kernel32->DotLocal);
+
+	// no .local: nothing's redirected
+	TempDir plain;
+	auto plainExe = plain.Copy(Fixture(L"FixtureClean.exe"), L"App.exe");
+	CHECK(ModuleResolver(plainExe, Machine, false).DotLocalDirectory().empty());
+}
+
 TEST(Resolver_ReadMachine) {
 	CHECK(ModuleResolver::ReadMachine(Fixture(L"FixtureLib.dll").c_str()) == Machine);
 	CHECK(ModuleResolver::ReadMachine(SystemFile(L"kernel32.dll").c_str()) == Machine);
@@ -779,6 +886,19 @@ TEST(Report_Json) {
 	CHECK_CONTAINS(text, L"\t\t\t\"name\": \"FixtureLib.dll\",\r\n\t\t\t\"path\": " + JsonWriter::Quote(Fixture(L"FixtureLib.dll")) + L",\r\n");
 	CHECK_CONTAINS(text, L"\t\t\t\"signature\": \"notSigned\",\r\n");
 	CHECK_CONTAINS(text, L"\t\t\t\"name\": \"FixtureGone.dll\",\r\n\t\t\t\"missing\": \"notFound\"\r\n");
+}
+
+TEST(Report_DependentLoadFlags) {
+	// FixtureLib, beside the program, isn't searched for: the program's dependent load flags allow System32 only
+	TempDir dir;
+	auto output = dir.File(L"report.txt");
+	CHECK(RunReport(output, Fixture(L"FixtureFlags.exe")) == 1);
+	CHECK_CONTAINS(ReadUtf8(output), L"\r\nFixtureLib.dll  [not found]\r\n    FixtureFlags.exe > FixtureLib.dll\r\n"
+		L"    Searched for only where FixtureFlags.exe's dependent load flags (0x800) allow\r\n");
+	auto json = dir.File(L"report.json");
+	CHECK(RunReport(json, Fixture(L"FixtureFlags.exe")) == 1);
+	CHECK_CONTAINS(ReadUtf8(json), L"\"module\": \"FixtureLib.dll\",\r\n\t\t\t\"reason\": \"notFound\",\r\n"
+		L"\t\t\t\"search\": \"Searched for only where FixtureFlags.exe's dependent load flags (0x800) allow\",\r\n");
 }
 
 TEST(Report_JsonClean) {

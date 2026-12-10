@@ -219,6 +219,8 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 	}
 	if (mi.FullPath.empty() || !mi.PE || !mi.PE.IsLoaded()) {
 		add(File, L"Status", mi.MachineMismatch ? L"Found only for another architecture" : L"Not found");
+		if (!mi.SearchNote.empty())
+			add(File, L"Search", mi.SearchNote);
 		if (!mi.FullPath.empty())
 			add(File, L"Path", mi.FullPath);
 		return items;
@@ -227,6 +229,8 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 
 	// the file
 	add(File, L"Path", mi.FullPath);
+	if (!mi.SearchNote.empty())
+		add(File, L"Search", mi.SearchNote);
 	add(File, L"Size", Grouped(pe.GetFileSize()) + L" bytes");
 	add(File, L"File time", (PCWSTR)mi.GetFileTime());
 	auto& version = mi.GetVersion();
@@ -332,7 +336,8 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 			add(LoadConfig, L"Dependent load flags", std::format(L"{} ({})", Hex(lc.DependentLoadFlags), Flags(lc.DependentLoadFlags, {
 				{ LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, L"DLL's folder" }, { LOAD_LIBRARY_SEARCH_APPLICATION_DIR, L"Application folder" },
 				{ LOAD_LIBRARY_SEARCH_USER_DIRS, L"User folders" }, { LOAD_LIBRARY_SEARCH_SYSTEM32, L"System32" },
-				{ LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, L"Default folders" } })));
+				{ LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, L"Default folders" }, { 0x2000, L"Safe current folders" },
+				{ 0x4000, L"System32, no forwarders" }, { 0x8000, L"OS integrity continuity" } })));
 		if (lc.GlobalFlagsSet)
 			add(LoadConfig, L"Global flags set", Hex(lc.GlobalFlagsSet));
 		if (lc.GlobalFlagsClear)

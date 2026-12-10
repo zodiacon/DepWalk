@@ -1009,13 +1009,26 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 
 	std::wstring path;
 	bool mismatch = false;
+	std::wstring searchNote;
 	if (fullpath)
 		path = name;
 	else if (!apiSet) {
-		// side-by-side redirection depends on the importer: a DLL may have a manifest of its own
-		if (auto result = m_Resolver->Resolve(name, importer ? importer->FullPath : std::wstring())) {
+		// the search depends on the importer: a DLL may have a manifest of its own, and dependent load flags
+		WORD loadFlags = 0;
+		if (importer && importer->PE.IsLoaded())
+			if (auto& config = importer->PE.GetLoadConfig())
+				loadFlags = config->DependentLoadFlags;
+		if (auto result = m_Resolver->Resolve(name, importer ? importer->FullPath : std::wstring(), loadFlags)) {
 			path = std::move(result->Path);
 			mismatch = result->MachineMismatch;
+			// .local: the folder searched first (the program's own, for a .local file)
+			searchNote = result->DotLocal ? L"Redirected by .local, to " + m_Resolver->DotLocalDirectory() :
+				result->SideBySide ? L"Redirected by a manifest (side-by-side)" : L"";
+		}
+		// a search the importer's load configuration limited: found or not, the standard search order didn't apply
+		if (ModuleResolver::IsSearchRestricted(loadFlags)) {
+			if (searchNote.empty())
+				searchNote = std::format(L"Searched for only where {}'s dependent load flags (0x{:X}) allow", importer->Name, loadFlags);
 		}
 	}
 
@@ -1031,6 +1044,7 @@ std::pair<HTREEITEM, ModuleInfo*> CView::ParsePE(PCWSTR name, HTREEITEM hParent,
 		m->FullPath = path;
 		m->IsApiSet = apiSet;
 		m->MachineMismatch = mismatch;
+		m->SearchNote = std::move(searchNote);
 		if (apiSet)
 			m->ApiSetHost = ApiSetHostText(name);
 		if (icon < 0) {
@@ -1551,6 +1565,9 @@ std::wstring CView::TextReport() const {
 		auto& node = *it->second;
 		if (node.Module && node.Module->Icon == IconMissing && missing.insert(node.Module).second) {
 			out += std::format(L"{}\r\n    {}\r\n", NodeReportText(hItem), NodePath(hItem));
+			// why it wasn't found where the standard search order would have looked
+			if (!node.Module->SearchNote.empty())
+				out += L"    " + node.Module->SearchNote + L"\r\n";
 			problems = true;
 		}
 		if (node.MissingImports > 0) {
@@ -1705,6 +1722,8 @@ std::wstring CView::JsonReport() const {
 		if (node.Module && node.Module->Icon == IconMissing && missing.insert(node.Module).second) {
 			json.BeginObject().String(L"kind", L"missingModule").String(L"module", node.Module->Name)
 				.String(L"reason", MissingReason(*node.Module));
+			if (!node.Module->SearchNote.empty())
+				json.String(L"search", node.Module->SearchNote);
 			pathOf(hItem);
 			json.EndObject();
 		}
