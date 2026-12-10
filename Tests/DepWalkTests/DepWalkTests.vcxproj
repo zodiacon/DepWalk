@@ -96,6 +96,7 @@
     <ClCompile Include="..\..\DepWalk\FileDetails.cpp" />
     <ClCompile Include="..\..\DepWalk\ModuleResolver.cpp" />
     <ClCompile Include="..\..\DepWalk\Profiler.cpp" />
+    <ClCompile Include="..\..\DepWalk\QuietTreeEvents.cpp" />
     <ClCompile Include="..\..\DepWalk\RecentFilesManager.cpp" />
   </ItemGroup>
   <ItemGroup>

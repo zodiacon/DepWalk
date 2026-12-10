@@ -4,6 +4,7 @@
 
 #include "pch.h"
 #include "resource.h"
+#include "QuietTreeEvents.h"
 #include "View.h"
 #include "ApiSets.h"
 #include "AppSettings.h"
@@ -76,6 +77,8 @@ bool CView::ParseModules(PCWSTR path) {
 	m_Resolver = std::make_unique<ModuleResolver>(fullpath, machine, kernelMode);
 
 	m_Modules.reserve(64);
+	// the tree announces every item it adds or deletes: not one at a time (see QuietTreeEvents.h)
+	QuietTreeEvents quiet(m_Tree);
 	m_Tree.DeleteAllItems();
 	m_Tree.SetRedraw(FALSE);
 	// the file's icon goes right after the fixed ones, so it keeps its index when CreateImageLists makes the list again
@@ -800,9 +803,12 @@ LRESULT CView::OnCollapseAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*
 		if (m_Tree.GetItemState(hItem, TVIS_EXPANDED) & TVIS_EXPANDED)
 			expanded.push_back(hItem);
 	m_Tree.SetRedraw(FALSE);
-	for (auto it = expanded.rbegin(); it != expanded.rend(); ++it)
-		m_Tree.Expand(*it, TVE_COLLAPSE);
-	m_Tree.Expand(hRoot, TVE_EXPAND);
+	{
+		QuietTreeEvents quiet(m_Tree);
+		for (auto it = expanded.rbegin(); it != expanded.rend(); ++it)
+			m_Tree.Expand(*it, TVE_COLLAPSE);
+		m_Tree.Expand(hRoot, TVE_EXPAND);
+	}
 	m_Tree.SetRedraw(TRUE);
 	// the selection moves to the collapsed node that held it
 	m_Tree.EnsureVisible(m_Tree.GetSelectedItem());
@@ -815,10 +821,13 @@ LRESULT CView::OnExpandAll(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCtl*/,
 		return 0;
 	CWaitCursor wait;
 	m_Tree.SetRedraw(FALSE);
-	// NextItem walks the collapsed nodes' children too, so every node with children opens
-	for (auto hItem = hRoot; hItem; hItem = NextItem(hItem))
-		if (m_Tree.GetChildItem(hItem))
-			m_Tree.Expand(hItem, TVE_EXPAND);
+	{
+		QuietTreeEvents quiet(m_Tree);
+		// NextItem walks the collapsed nodes' children too, so every node with children opens
+		for (auto hItem = hRoot; hItem; hItem = NextItem(hItem))
+			if (m_Tree.GetChildItem(hItem))
+				m_Tree.Expand(hItem, TVE_EXPAND);
+	}
 	m_Tree.SetRedraw(TRUE);
 	if (auto hSelected = m_Tree.GetSelectedItem())
 		m_Tree.EnsureVisible(hSelected);
@@ -1274,6 +1283,11 @@ LRESULT CView::OnDestroy(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BO
 	if (!s_LayoutSaved)
 		SaveLayout();
 	m_Profiler.reset();	// ends the program, if it's still running
+	// before the tree's own WM_DESTROY deletes them, announcing each one
+	if (m_Tree) {
+		QuietTreeEvents quiet(m_Tree);
+		m_Tree.DeleteAllItems();
+	}
 
 	// the controls share the lists (LVS_SHAREIMAGELISTS; a tree view never destroys its list)
 	for (auto images : { &m_ModuleImages, &m_ExportImages, &m_ImportImages })
@@ -1955,7 +1969,10 @@ bool CView::Refresh() {
 
 	CWaitCursor wait;
 	// the tree goes first: deleting it changes the selection, and that reads the nodes' data
-	m_Tree.DeleteAllItems();
+	{
+		QuietTreeEvents quiet(m_Tree);
+		m_Tree.DeleteAllItems();
+	}
 	ShowDetails(nullptr);
 	m_TreeItems.clear();
 	m_ModulesMap.clear();

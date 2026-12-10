@@ -16,6 +16,7 @@
 #include "RecentFilesManager.h"
 #include "Profiler.h"
 #include "Json.h"
+#include "QuietTreeEvents.h"
 
 #include <cstdio>
 #include <fstream>
@@ -776,6 +777,65 @@ TEST(Json_Nesting) {
 
 // ---- Undecorated names -----------------------------------------------------------------------
 
+// ---- QuietTreeEvents --------------------------------------------------------------------------
+
+namespace {
+	HWND g_EventsWindow;
+	int g_ItemEvents, g_ReorderEvents;
+
+	void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD event, HWND hWnd, LONG, LONG idChild, DWORD, DWORD) {
+		if (hWnd != g_EventsWindow)
+			return;
+		if (idChild != CHILDID_SELF)
+			g_ItemEvents++;
+		else if (event == EVENT_OBJECT_REORDER)
+			g_ReorderEvents++;
+	}
+
+	// adds 200 items under a root and deletes them all, with or without QuietTreeEvents, and counts the events
+	std::pair<int, int> TreeEvents(bool quiet) {
+		CTreeViewCtrl tree;
+		RECT rc{ 0, 0, 200, 200 };
+		tree.Create(::GetDesktopWindow(), &rc, nullptr, WS_POPUP | TVS_HASBUTTONS);
+		g_EventsWindow = tree;
+		g_ItemEvents = g_ReorderEvents = 0;
+		// this process's events, delivered through its message queue
+		auto hook = ::SetWinEventHook(EVENT_MIN, EVENT_MAX, nullptr, OnWinEvent, ::GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+		{
+			std::optional<QuietTreeEvents> q;
+			if (quiet)
+				q.emplace(tree);
+			auto hRoot = tree.InsertItem(L"root", TVI_ROOT, TVI_LAST);
+			for (int i = 0; i < 200; i++)
+				tree.InsertItem(L"item", hRoot, TVI_LAST);
+			tree.Expand(hRoot, TVE_EXPAND);
+			tree.DeleteAllItems();
+		}
+		MSG msg;
+		for (int i = 0; i < 20; i++) {
+			while (::PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+				::DispatchMessage(&msg);
+			::Sleep(10);
+		}
+		::UnhookWinEvent(hook);
+		tree.DestroyWindow();
+		return { g_ItemEvents, g_ReorderEvents };
+	}
+}
+
+TEST(QuietTreeEvents) {
+	// the tree announces each item it adds and deletes
+	auto [items, reorders] = TreeEvents(false);
+	CHECK(items >= 400);
+	// quiet, it doesn't, and says once that it changed
+	auto [quietItems, quietReorders] = TreeEvents(true);
+	CHECK(quietItems == 0);
+	CHECK(quietReorders == reorders + 1);	// the tree's own still go out
+	// and it isn't quiet afterwards
+	auto [after, afterReorders] = TreeEvents(false);
+	CHECK(after == items);
+}
+
 TEST(Undecorate) {
 	CHECK_STR(UndecorateName("?Decorated@@YAHH@Z"), L"int __cdecl Decorated(int)");
 	CHECK_STR(UndecorateName("?NoSuchCpp@@YAHXZ"), L"int __cdecl NoSuchCpp(void)");
@@ -846,6 +906,10 @@ TEST(Profiler_Run) {
 			CHECK(load == events.end() || call->Address == load->Address);	// the module's handle is its base
 		}
 	}
+
+	// modules go by their own names, not the hard link they were opened by (the kernel opens ntdll.dll as ntdllmp.dll)
+	CHECK(std::ranges::none_of(events, [](auto& e) { return EndsWith(e.Path, L"\\ntdllmp.dll"); }));
+	CHECK(std::ranges::any_of(events, [](auto& e) { return e.Type == ProfileEvent::Kind::GetProcAddress && EndsWith(e.Path, L"\\ntdll.dll"); }));
 
 	// freed by wmain
 	auto unload = std::ranges::find_if(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::ModuleUnloaded && EndsWith(e.Path, L"\\FixtureLib.dll"); });

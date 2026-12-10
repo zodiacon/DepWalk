@@ -1,0 +1,85 @@
+name: Build and test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Visual Studio 2026, for the projects' v145 toolset
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            triplet: x64-windows-static
+            output: x64\Release
+            exe: DepWalk64.exe
+          - platform: x86
+            triplet: x86-windows-static
+            output: Release
+            exe: DepWalk.exe
+    env:
+      # vcpkg's built packages, kept between runs (LIEF takes a long time to build)
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Find vcpkg
+        id: vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          "root=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_OUTPUT
+          "commit=$(git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - name: Restore vcpkg packages
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg.outputs.commit }}
+          restore-keys: vcpkg-${{ matrix.triplet }}-
+
+      - name: Install packages
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path '${{ steps.vcpkg.outputs.root }}' vcpkg.exe
+          & $vcpkg install detours wtl wil lief --triplet ${{ matrix.triplet }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $vcpkg integrate install
+
+      # saved now, so a failed build or test doesn't lose them
+      - name: Save vcpkg packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg.outputs.commit }}
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          & $msbuild DepWalk.sln -m -nologo -v:m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
+          exit $LASTEXITCODE
+
+      - name: Test
+        shell: pwsh
+        # the exit code is the number of failed checks
+        run: |
+          & '${{ matrix.output }}\DepWalkTests.exe'
+          exit $LASTEXITCODE
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: DepWalk-${{ matrix.platform }}
+          path: ${{ matrix.output }}\${{ matrix.exe }}

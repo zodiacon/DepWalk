@@ -339,6 +339,7 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='ReleaseSigned|x64'">Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="View.cpp" />
+    <ClCompile Include="QuietTreeEvents.cpp" />
     <ClCompile Include="Profiler.cpp" />
     <ClCompile Include="Compare.cpp" />
   </ItemGroup>
@@ -362,6 +363,7 @@
     <ClInclude Include="resource.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="View.h" />
+    <ClInclude Include="QuietTreeEvents.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="DepWalk.rc" />

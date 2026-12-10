@@ -41,18 +41,114 @@ namespace {
 		return { nt->FileHeader.Machine, nt->OptionalHeader.SizeOfImage };
 	}
 
+	bool ReadAt(HANDLE hFile, ULONGLONG offset, void* buffer, DWORD size) {
+		OVERLAPPED ov{};	// at the offset, whatever the handle's position
+		ov.Offset = DWORD(offset);
+		ov.OffsetHigh = DWORD(offset >> 32);
+		DWORD read = 0;
+		return ::ReadFile(hFile, buffer, size, &read, &ov) && read == size;
+	}
+
+	// the name a DLL gives itself in its export directory ("" if it has none)
+	std::wstring ExportedName(HANDLE hFile) {
+		BYTE headers[4096];
+		OVERLAPPED ov{};
+		DWORD read = 0;
+		if (!::ReadFile(hFile, headers, sizeof(headers), &read, &ov))
+			return {};
+		auto dos = (IMAGE_DOS_HEADER const*)headers;
+		if (read < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+			DWORD(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > read)
+			return {};
+		auto nt = (IMAGE_NT_HEADERS32 const*)(headers + dos->e_lfanew);
+		if (nt->Signature != IMAGE_NT_SIGNATURE)
+			return {};
+		IMAGE_DATA_DIRECTORY dir;
+		if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+			auto& opt = ((IMAGE_NT_HEADERS64 const*)nt)->OptionalHeader;
+			if (opt.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+				return {};
+			dir = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		}
+		else {
+			if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+				return {};
+			dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		}
+		if (dir.VirtualAddress == 0 || dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY))
+			return {};
+		auto sections = IMAGE_FIRST_SECTION(nt);
+		auto count = nt->FileHeader.NumberOfSections;
+		if ((BYTE const*)(sections + count) > headers + read)
+			return {};
+		// an RVA's place in the file
+		auto offsetOf = [&](DWORD rva) -> ULONGLONG {
+			for (WORD i = 0; i < count; i++) {
+				auto& s = sections[i];
+				if (rva >= s.VirtualAddress && rva < s.VirtualAddress + (std::max)(s.Misc.VirtualSize, s.SizeOfRawData))
+					return ULONGLONG(rva - s.VirtualAddress) + s.PointerToRawData;
+			}
+			return 0;
+		};
+		IMAGE_EXPORT_DIRECTORY exports;
+		auto offset = offsetOf(dir.VirtualAddress);
+		if (!offset || !ReadAt(hFile, offset, &exports, sizeof(exports)) || !exports.Name)
+			return {};
+		char name[MAX_PATH]{};
+		offset = offsetOf(exports.Name);
+		if (!offset)
+			return {};
+		for (DWORD i = 0; i < sizeof(name) - 1 && ReadAt(hFile, offset + i, name + i, 1) && name[i]; i++)
+			;
+		name[sizeof(name) - 1] = 0;
+		return std::wstring(name, name + strlen(name));
+	}
+
+	bool SameFile(HANDLE hFile, std::wstring const& path) {
+		CHandle other(::CreateFile(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, 0, nullptr));
+		if (other == INVALID_HANDLE_VALUE) {
+			other.Detach();
+			return false;
+		}
+		FILE_ID_INFO a, b;
+		return ::GetFileInformationByHandleEx(hFile, FileIdInfo, &a, sizeof(a)) &&
+			::GetFileInformationByHandleEx(other, FileIdInfo, &b, sizeof(b)) &&
+			a.VolumeSerialNumber == b.VolumeSerialNumber && memcmp(&a.FileId, &b.FileId, sizeof(a.FileId)) == 0;
+	}
+
 	std::wstring PathFromHandle(HANDLE hFile) {
 		// the name it was opened by: a hard-linked file (System32's are) has others, and a normalized name can be any
-		// of them (ntdll.dll is ntdllmp.dll too)
+		// of them
 		WCHAR path[MAX_PATH * 2];
 		if (!hFile || !::GetFinalPathNameByHandle(hFile, path, _countof(path), FILE_NAME_OPENED | VOLUME_NAME_DOS))
 			return {};
 		std::wstring text(path);
 		if (text.starts_with(L"\\\\?\\UNC\\"))
-			return L"\\\\" + text.substr(8);
-		if (text.starts_with(L"\\\\?\\"))
-			return text.substr(4);
-		return text;
+			text = L"\\\\" + text.substr(8);
+		else if (text.starts_with(L"\\\\?\\"))
+			text = text.substr(4);
+
+		// the opened name may not be the module's own either: the kernel opens ntdll.dll as ntdllmp.dll. A DLL with
+		// other names, one of which (in the same folder) is the name it exports by, goes by that one
+		BY_HANDLE_FILE_INFORMATION info;
+		if (!::GetFileInformationByHandle(hFile, &info) || info.nNumberOfLinks < 2)
+			return text;
+		auto name = ExportedName(hFile);
+		auto slash = text.rfind(L'\\');
+		if (name.empty() || name.find_first_of(L"\\/:") != std::wstring::npos || slash == std::wstring::npos ||
+			_wcsicmp(text.c_str() + slash + 1, name.c_str()) == 0)
+			return text;
+		auto other = text.substr(0, slash + 1) + name;
+		if (!SameFile(hFile, other))
+			return text;
+		// with the case the folder has
+		WIN32_FIND_DATA fd;
+		auto find = ::FindFirstFile(other.c_str(), &fd);
+		if (find == INVALID_HANDLE_VALUE)
+			return other;
+		::FindClose(find);
+		return text.substr(0, slash + 1) + fd.cFileName;
 	}
 
 	PCWSTR ExceptionName(DWORD code) {
