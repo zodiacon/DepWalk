@@ -81,6 +81,15 @@ namespace {
 		return types;
 	}
 
+	// "0x1A2B (Add)": an RVA, with the name of the export there, if there is one
+	std::wstring CodeAddress(PEFile const& pe, DWORD rva) {
+		auto text = std::format(L"RVA 0x{:X}", rva);
+		for (auto& exp : pe.GetExports())
+			if (exp.FuncRVA == rva && !exp.FuncName.empty() && exp.ForwarderName.empty())
+				return text + L" (" + Widen(exp.FuncName) + L")";
+		return text;
+	}
+
 	struct LessNoCase {
 		bool operator()(std::wstring const& s1, std::wstring const& s2) const {
 			return _wcsicmp(s1.c_str(), s2.c_str()) < 0;
@@ -189,7 +198,8 @@ std::wstring SecurityWarnings(ModuleInfo const& mi) {
 }
 
 PCWSTR DetailGroupName(DetailGroup group) {
-	static PCWSTR const names[] = { L"File", L"Image", L"Security", L"Debug", L"Sections", L"Data Directories", L"Resources" };
+	static PCWSTR const names[] = { L"File", L"Image", L"Security", L"Load Configuration", L"TLS", L"Debug", L"Sections",
+		L"Data Directories", L"Resources" };
 	static_assert(_countof(names) == (size_t)DetailGroup::Count);
 	return names[(int)group];
 }
@@ -282,6 +292,63 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 	auto warnings = SecurityWarnings(mi);
 	add(Security, L"Warnings", warnings.empty() ? L"(none)" : warnings);
 
+	// the load configuration: what the loader and the CPU's protections read
+	if (auto& config = pe.GetLoadConfig()) {
+		auto& lc = *config;
+		add(LoadConfig, L"Structure size", std::format(L"{} bytes", Grouped(lc.Size)));
+		if (lc.TimeDateStamp)
+			add(LoadConfig, L"Time stamp", Hex(lc.TimeDateStamp));
+		add(LoadConfig, L"Security cookie", lc.SecurityCookie ? Hex(lc.SecurityCookie) : L"(none)");
+		if (h->File.Machine == IMAGE_FILE_MACHINE_I386)
+			add(LoadConfig, L"Safe exception handlers", lc.SEHandlerTable ? Grouped(lc.SEHandlerCount) : L"(no table)");
+		add(LoadConfig, L"Guard flags", std::format(L"{} ({})", Hex(lc.GuardFlags), Flags(lc.GuardFlags, {
+			{ 0x00000100, L"CF instrumented" }, { 0x00000200, L"CF write instrumented" }, { 0x00000400, L"CF function table" },
+			{ 0x00000800, L"Security cookie unused" }, { 0x00001000, L"Delay-load IAT protected" },
+			{ 0x00002000, L"Delay-load IAT in its own section" }, { 0x00004000, L"Export suppression info" },
+			{ 0x00008000, L"Export suppression" }, { 0x00010000, L"Long jump table" }, { 0x00020000, L"Return flow instrumented" },
+			{ 0x00040000, L"Return flow enabled" }, { 0x00080000, L"Return flow strict" }, { 0x00100000, L"Retpoline" },
+			{ 0x00400000, L"EH continuation table" }, { 0x00800000, L"XFG" }, { 0x01000000, L"CastGuard" },
+			{ 0x02000000, L"Memcpy guard" } }) +
+			// the top 4 bits aren't flags: the extra bytes in each entry of the CFG function table
+			((lc.GuardFlags >> 28) ? std::format(L"; CFG table entries have {} extra byte{}", lc.GuardFlags >> 28, (lc.GuardFlags >> 28) == 1 ? L"" : L"s") : L"")));
+		if (lc.GuardCFFunctionCount)
+			add(LoadConfig, L"CFG functions", Grouped(lc.GuardCFFunctionCount));
+		if (lc.GuardIatEntryCount)
+			add(LoadConfig, L"CFG address-taken IAT entries", Grouped(lc.GuardIatEntryCount));
+		if (lc.GuardLongJumpTargetCount)
+			add(LoadConfig, L"Long jump targets", Grouped(lc.GuardLongJumpTargetCount));
+		if (lc.GuardEHContinuationCount)
+			add(LoadConfig, L"EH continuation targets", Grouped(lc.GuardEHContinuationCount));
+		if (lc.HybridMetadata)
+			add(LoadConfig, L"Hybrid (CHPE) metadata", L"Yes");
+		if (lc.DynamicRelocations)
+			add(LoadConfig, L"Dynamic relocations", L"Yes");
+		if (lc.VolatileMetadata)
+			add(LoadConfig, L"Volatile metadata", L"Yes");
+		if (lc.Enclave)
+			add(LoadConfig, L"Enclave configuration", L"Yes");
+		// where the loader looks for the image's own imports, instead of the standard search order
+		if (lc.DependentLoadFlags)
+			add(LoadConfig, L"Dependent load flags", std::format(L"{} ({})", Hex(lc.DependentLoadFlags), Flags(lc.DependentLoadFlags, {
+				{ LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, L"DLL's folder" }, { LOAD_LIBRARY_SEARCH_APPLICATION_DIR, L"Application folder" },
+				{ LOAD_LIBRARY_SEARCH_USER_DIRS, L"User folders" }, { LOAD_LIBRARY_SEARCH_SYSTEM32, L"System32" },
+				{ LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, L"Default folders" } })));
+		if (lc.GlobalFlagsSet)
+			add(LoadConfig, L"Global flags set", Hex(lc.GlobalFlagsSet));
+		if (lc.GlobalFlagsClear)
+			add(LoadConfig, L"Global flags cleared", Hex(lc.GlobalFlagsClear));
+		if (lc.ProcessHeapFlags)
+			add(LoadConfig, L"Process heap flags", Hex(lc.ProcessHeapFlags));
+	}
+
+	// thread-local storage: its callbacks run before the entry point, for each thread
+	if (auto& tls = pe.GetTls()) {
+		add(Tls, L"Callbacks", tls->Callbacks.empty() ? L"(none)" : std::to_wstring(tls->Callbacks.size()));
+		for (size_t i = 0; i < tls->Callbacks.size(); i++)
+			add(Tls, std::format(L"Callback {}", i + 1), CodeAddress(pe, tls->Callbacks[i]));
+		add(Tls, L"Data template", std::format(L"{} bytes, then {} bytes of zeros", Grouped(tls->TemplateSize), Grouped(tls->ZeroFill)));
+	}
+
 	// debug information
 	for (auto& entry : pe.GetDebugEntries()) {
 		if (entry.PdbGuid) {	// a PDB 7.0 ("RSDS") record
@@ -319,6 +386,13 @@ std::vector<DetailItem> ModuleDetails(ModuleInfo const& mi) {
 			Hex(dir.VirtualAddress), Hex(dir.Size));
 		if (!dir.Section.empty())
 			value += L" (" + Widen(dir.Section) + L")";
+		// the functions with unwind data: RUNTIME_FUNCTION entries, 12 bytes for x64, 8 for ARM64
+		if (i == IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+			auto machine = h->File.Machine;
+			int entry = machine == IMAGE_FILE_MACHINE_AMD64 ? 12 : machine == IMAGE_FILE_MACHINE_ARM64 ? 8 : 0;
+			if (entry)
+				value += std::format(L", {} functions", Grouped(dir.Size / entry));
+		}
 		add(Directories, s_DirectoryNames[i], value);
 	}
 

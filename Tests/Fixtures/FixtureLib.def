@@ -4,6 +4,7 @@ EXPORTS
 	Multiply
 	Hidden @3 NONAME
 	?Decorated@@YAHH@Z
+	TlsCallback
 	FwdByName=kernel32.GetTickCount
 	FwdByOrdinal=FixtureGone.#1
 	FwdMissing=kernel32.NoSuchFunctionInKernel32

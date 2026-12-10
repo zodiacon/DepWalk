@@ -33,7 +33,7 @@ std::wstring SecurityWarnings(ModuleInfo const& mi);
 //
 // the details pane: rows in groups, for one module
 //
-enum class DetailGroup { File, Image, Security, Debug, Sections, Directories, Resources, Count };
+enum class DetailGroup { File, Image, Security, LoadConfig, Tls, Debug, Sections, Directories, Resources, Count };
 PCWSTR DetailGroupName(DetailGroup group);
 
 struct DetailItem {

@@ -27,7 +27,7 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -41,7 +41,7 @@ jobs:
 
       - name: Restore vcpkg packages
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg.outputs.commit }}
@@ -58,7 +58,7 @@ jobs:
       # saved now, so a failed build or test doesn't lose them
       - name: Save vcpkg packages
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg.outputs.commit }}
@@ -79,7 +79,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DepWalk-${{ matrix.platform }}
           path: ${{ matrix.output }}\${{ matrix.exe }}

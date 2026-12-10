@@ -333,8 +333,8 @@ TEST(PE_Headers) {
 
 TEST(PE_ExportsByName) {
 	auto pe = OpenPE(Fixture(L"FixtureLib.dll"));
-	CHECK(pe.GetExports().size() == 9);
-	for (auto name : { "Add", "Multiply", "?Decorated@@YAHH@Z" }) {
+	CHECK(pe.GetExports().size() == 10);
+	for (auto name : { "Add", "Multiply", "?Decorated@@YAHH@Z", "TlsCallback" }) {
 		auto e = FindExport(pe, name);
 		CHECK(e && e->FuncRVA != 0 && e->NameRVA != 0 && e->ForwarderName.empty());
 	}
@@ -436,6 +436,40 @@ TEST(PE_SystemDll) {
 	CHECK(std::ranges::any_of(pe.GetResourceTypes(), [](auto& t) { return t.Name.empty() && t.Id == 16 && t.Count > 0; }));	// RT_VERSION
 	CHECK(std::ranges::any_of(pe.GetDebugEntries(), [](auto& d) { return d.Type == IMAGE_DEBUG_TYPE_CODEVIEW && d.PdbPath.ends_with(".pdb") && d.PdbGuid; }));
 	CHECK(pe.GetLoadConfig().has_value());
+}
+
+TEST(PE_Tls) {
+	// FixtureLib's own TLS directory: one callback, which it exports too, and no data
+	auto pe = OpenPE(Fixture(L"FixtureLib.dll"));
+	auto& tls = pe.GetTls();
+	CHECK(tls.has_value());
+	auto callback = FindExport(pe, "TlsCallback");
+	CHECK(callback != nullptr);
+	if (tls && callback) {
+		CHECK(tls->Callbacks.size() == 1);
+		CHECK(tls->Callbacks.size() == 1 && tls->Callbacks[0] == callback->FuncRVA);
+		CHECK(tls->TemplateSize == 0);
+		CHECK(tls->ZeroFill == 0);
+	}
+	// no C runtime, no TLS
+	CHECK(!OpenPE(Fixture(L"FixtureClean.exe")).GetTls());
+}
+
+TEST(PE_LoadConfig) {
+	// Windows' own DLLs have a /GS cookie and Control Flow Guard
+	auto pe = OpenPE(SystemFile(L"kernel32.dll"));
+	auto& config = pe.GetLoadConfig();
+	CHECK(config.has_value());
+	if (config) {
+		CHECK(config->Size >= (Machine == IMAGE_FILE_MACHINE_I386 ? 0x40u : 0x70u));
+		CHECK(config->SecurityCookie != 0);
+		CHECK(config->GuardFlags & IMAGE_GUARD_CF_INSTRUMENTED);
+		CHECK(config->GuardCFFunctionCount > 0);
+		if (Machine == IMAGE_FILE_MACHINE_I386)
+			CHECK(config->SEHandlerTable != 0);
+	}
+	// no C runtime, no load configuration
+	CHECK(!OpenPE(Fixture(L"FixtureClean.exe")).GetLoadConfig());
 }
 
 TEST(PE_Reopen) {

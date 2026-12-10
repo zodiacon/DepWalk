@@ -214,7 +214,34 @@ bool PEFile::Open(std::wstring_view path) {
 			config.SEHandlerTable = *table;
 		if (auto count = lc->se_handler_count())
 			config.SEHandlerCount = *count;
+		config.Size = lc->size();
+		config.TimeDateStamp = lc->timedatestamp();
+		config.SecurityCookie = lc->security_cookie();
+		config.GuardCFFunctionCount = lc->guard_cf_function_count().value_or(0);
+		config.GuardIatEntryCount = lc->guard_address_taken_iat_entry_count().value_or(0);
+		config.GuardLongJumpTargetCount = lc->guard_long_jump_target_count().value_or(0);
+		config.GuardEHContinuationCount = lc->guard_eh_continuation_count().value_or(0);
+		config.HybridMetadata = lc->chpe_metadata_pointer().value_or(0) != 0;
+		config.DynamicRelocations = lc->dynamic_value_reloc_table().value_or(0) != 0 || lc->dynamic_value_reloctable_offset().value_or(0) != 0;
+		config.VolatileMetadata = lc->volatile_metadata_pointer().value_or(0) != 0;
+		config.Enclave = lc->enclave_configuration_ptr().value_or(0) != 0;
+		config.DependentLoadFlags = lc->dependent_load_flags();
+		config.GlobalFlagsSet = lc->global_flags_set();
+		config.GlobalFlagsClear = lc->global_flags_clear();
+		config.ProcessHeapFlags = lc->process_heap_flags();
 		m_LoadConfig = config;
+	}
+
+	if (auto tls = pe->tls()) {
+		PETls info;
+		// the callbacks are VAs, relocated with the image
+		for (auto va : tls->callbacks())
+			if (va >= h.ImageBase && va - h.ImageBase < h.SizeOfImage)
+				info.Callbacks.push_back(DWORD(va - h.ImageBase));
+		auto& [start, end] = tls->addressof_raw_data();
+		info.TemplateSize = end > start ? end - start : 0;
+		info.ZeroFill = tls->sizeof_zero_fill();
+		m_Tls = std::move(info);
 	}
 
 	if (auto clr = pe->data_directory(LIEF::PE::DataDirectory::TYPES::CLR_RUNTIME_HEADER); clr && clr->RVA() && clr->size()) {
@@ -301,6 +328,10 @@ std::vector<PEDebugEntry> const& PEFile::GetDebugEntries() const {
 
 std::optional<PELoadConfig> const& PEFile::GetLoadConfig() const {
 	return m_LoadConfig;
+}
+
+std::optional<PETls> const& PEFile::GetTls() const {
+	return m_Tls;
 }
 
 std::optional<PEClrHeader> const& PEFile::GetClrHeader() const {
