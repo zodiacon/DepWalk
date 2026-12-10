@@ -100,7 +100,7 @@ public:
 	// for a report from the command line: set before the frame is made, which then stays hidden, saves no settings,
 	// doesn't add files to the recent ones and shows no message boxes
 	void SetReportMode();
-	// opens file and writes its report to output (CSV for a .csv file); returns the process's exit code
+	// opens file and writes its report to output (CSV for a .csv file, JSON for a .json one); returns the process's exit code
 	// (0: no problems, 1: missing modules or functions, 2: it failed) and what to tell the user in message
 	int WriteReport(PCWSTR file, PCWSTR output, std::wstring& message);
 

@@ -1,11 +1,15 @@
 #include "pch.h"
 #include "Profiler.h"
+#include <PEFile.h>
 #include <DbgHelp.h>
 
 #pragma comment(lib, "dbghelp")
 
 #ifndef STATUS_WX86_BREAKPOINT
 #define STATUS_WX86_BREAKPOINT 0x4000001F
+#endif
+#ifndef STATUS_WX86_SINGLE_STEP
+#define STATUS_WX86_SINGLE_STEP 0x4000001E
 #endif
 #ifndef SYMOPT_DISABLE_SYMSRV_AUTODETECTION
 #define SYMOPT_DISABLE_SYMSRV_AUTODETECTION 0x02000000
@@ -17,6 +21,8 @@ std::mutex& DbgHelpMutex() {
 }
 
 namespace {
+	constexpr DWORD TrapFlag = 0x100;
+
 	// the machine and the size of the image from its headers (machine 0: not an image)
 	std::pair<WORD, DWORD> ReadImageHeader(HANDLE hFile) {
 		BYTE buffer[1024];
@@ -69,6 +75,174 @@ namespace {
 		}
 		return nullptr;
 	}
+
+	// a thread's registers, whichever the process's architecture
+	class ThreadContext {
+	public:
+		bool Get(HANDLE hThread, bool wow64) {
+			m_Wow64 = wow64;
+#ifdef _WIN64
+			if (wow64) {
+				m_Wow.ContextFlags = WOW64_CONTEXT_FULL;
+				return ::Wow64GetThreadContext(hThread, &m_Wow);
+			}
+#endif
+			m_Native.ContextFlags = CONTEXT_FULL;
+			return ::GetThreadContext(hThread, &m_Native);
+		}
+		bool Set(HANDLE hThread) {
+#ifdef _WIN64
+			if (m_Wow64)
+				return ::Wow64SetThreadContext(hThread, &m_Wow);
+#endif
+			return ::SetThreadContext(hThread, &m_Native);
+		}
+		ULONG64 Pc() const {
+#ifdef _WIN64
+			return m_Wow64 ? m_Wow.Eip : m_Native.Rip;
+#else
+			return m_Native.Eip;
+#endif
+		}
+		ULONG64 Sp() const {
+#ifdef _WIN64
+			return m_Wow64 ? m_Wow.Esp : m_Native.Rsp;
+#else
+			return m_Native.Esp;
+#endif
+		}
+		ULONG64 Fp() const {
+#ifdef _WIN64
+			return m_Wow64 ? m_Wow.Ebp : m_Native.Rbp;
+#else
+			return m_Native.Ebp;
+#endif
+		}
+		void SetPc(ULONG64 pc) {
+#ifdef _WIN64
+			if (m_Wow64)
+				m_Wow.Eip = (DWORD)pc;
+			else
+				m_Native.Rip = pc;
+#else
+			m_Native.Eip = (DWORD)pc;
+#endif
+		}
+		void SetTrapFlag() {
+#ifdef _WIN64
+			if (m_Wow64)
+				m_Wow.EFlags |= TrapFlag;
+			else
+				m_Native.EFlags |= TrapFlag;
+#else
+			m_Native.EFlags |= TrapFlag;
+#endif
+		}
+		// the first two arguments of a function the thread is at the first instruction of (stdcall for x86)
+		std::pair<ULONG64, ULONG64> Arguments(HANDLE hProcess) const {
+#ifdef _WIN64
+			if (!m_Wow64)
+				return { m_Native.Rcx, m_Native.Rdx };
+#endif
+			DWORD args[2]{};
+			::ReadProcessMemory(hProcess, (PVOID)(ULONG_PTR)(Sp() + 4), args, sizeof(args), nullptr);
+			return { args[0], args[1] };
+		}
+		DWORD Machine() const {
+#ifdef _WIN64
+			return m_Wow64 ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64;
+#else
+			return IMAGE_FILE_MACHINE_I386;
+#endif
+		}
+		PVOID Raw() {
+#ifdef _WIN64
+			if (m_Wow64)
+				return &m_Wow;
+#endif
+			return &m_Native;
+		}
+
+	private:
+		CONTEXT m_Native{};
+#ifdef _WIN64
+		WOW64_CONTEXT m_Wow{};
+#endif
+		bool m_Wow64{};
+	};
+}
+
+std::wstring UndecorateName(std::string const& name) {
+	// MSVC's decorated names start with '?' (C++); C names (and those of other compilers) are left alone
+	if (!name.starts_with('?'))
+		return {};
+	CHAR result[2048];
+	std::lock_guard lock(DbgHelpMutex());
+	if (::UnDecorateSymbolName(name.c_str(), result, _countof(result), UNDNAME_COMPLETE) == 0 || name == result)
+		return {};
+	return (PCWSTR)CString(result);
+}
+
+PCWSTR ProfileEvent::Name() const {
+	switch (Type) {
+		case Kind::ProcessStarted: return Child ? L"Child process started" : L"Process started";
+		case Kind::StaticImportsLoaded: return L"Static imports loaded";
+		case Kind::ModuleLoaded: return Caller.empty() ? L"Module loaded" : L"Module loaded at run time";
+		case Kind::ModuleUnloaded: return L"Module unloaded";
+		case Kind::GetProcAddress: return L"GetProcAddress";
+		case Kind::ThreadStarted: return L"Thread started";
+		case Kind::ThreadExited: return L"Thread exited";
+		case Kind::DebugOutput: return L"Debug output";
+		case Kind::Exception:
+			if (Code == EXCEPTION_BREAKPOINT || Code == STATUS_WX86_BREAKPOINT)
+				return L"Breakpoint";
+			return FirstChance ? L"First-chance exception" : L"Second-chance exception";
+		case Kind::ProcessExited: return Child ? L"Child process exited" : L"Process exited";
+		case Kind::Error: return L"Error";
+	}
+	return L"";
+}
+
+std::wstring ProfileEvent::Details() const {
+	auto name = [](std::wstring const& path) { return path.substr(path.rfind(L'\\') + 1); };
+	// ", by app.exe!LoadPlugins+0x3A": the code that did it, where it's known
+	auto by = [&] {
+		return CallerText.empty() ? Caller.empty() ? L"" : L", by " + name(Caller) : L", by " + CallerText;
+	};
+	auto note = [&] { return Text.empty() ? L"" : L" (" + Text + L")"; };
+	switch (Type) {
+		case Kind::ProcessStarted:
+			return std::format(L"{} at 0x{:X}", Path, Address);
+		case Kind::StaticImportsLoaded:
+			return L"The loader has mapped the program's static imports, and is about to initialize them";
+		case Kind::ModuleLoaded:
+			return std::format(L"{} at 0x{:X}", Path.empty() ? L"(no name)" : Path, Address) + by() + note();
+		case Kind::ModuleUnloaded:
+			return std::format(L"{} at 0x{:X}", Path, Address) + by() + note();
+		case Kind::GetProcAddress: {
+			auto module = Path.empty() ? std::format(L"0x{:X}", Address) : name(Path);
+			std::wstring function;
+			if (Function.empty())
+				function = std::format(L"#{}", Ordinal);
+			else {
+				function = (PCWSTR)CString(Function.c_str());
+				if (auto undecorated = UndecorateName(Function); !undecorated.empty())
+					function += L" (" + undecorated + L")";
+			}
+			return module + L"!" + function + by() + note();
+		}
+		case Kind::ThreadStarted:
+			return L"at " + Text;
+		case Kind::ThreadExited:
+		case Kind::ProcessExited:
+			return std::format(L"exit code {} (0x{:X})", (int)Code, Code);
+		case Kind::Exception:
+			return std::format(L"0x{:08X}, {}", Code, Text);
+		case Kind::DebugOutput:
+		case Kind::Error:
+			return Text;
+	}
+	return {};
 }
 
 PCWSTR Profiler::LoadedModule::Name() const {
@@ -82,16 +256,26 @@ Profiler::~Profiler() {
 		m_Thread.join();
 }
 
+bool Profiler::CanFollowChildProcesses() {
+#ifdef _WIN64
+	return true;
+#else
+	// a 32-bit debugger can't debug the 64-bit programs a child may be
+	BOOL wow64 = FALSE;
+	return ::IsWow64Process(::GetCurrentProcess(), &wow64) && !wow64;
+#endif
+}
+
 bool Profiler::Start(std::wstring const& exe, std::wstring const& args, std::wstring const& folder, WORD machine,
-	HWND notify, UINT msg, std::wstring& error) {
+	ProfileOptions const& options, HWND notify, UINT msg, std::wstring& error) {
 	if (m_Thread.joinable())
 		return false;
 	m_Notify = notify;
 	m_Message = msg;
 	m_Machine = machine;
-#ifdef _WIN64
-	m_Wow64 = machine == IMAGE_FILE_MACHINE_I386;
-#else
+	m_Options = options;
+	m_Options.ChildProcesses = options.ChildProcesses && CanFollowChildProcesses();
+#ifndef _WIN64
 	// a 32-bit debugger can't debug a 64-bit process
 	BOOL wow64 = FALSE;
 	if (machine != IMAGE_FILE_MACHINE_I386 && ::IsWow64Process(::GetCurrentProcess(), &wow64)) {
@@ -131,8 +315,10 @@ std::vector<ProfileEvent> Profiler::TakeEvents() {
 	return std::move(m_Events);
 }
 
-void Profiler::Add(ProfileEvent ev) {
+void Profiler::Add(Process const& process, ProfileEvent ev) {
 	ev.Time = DWORD(::GetTickCount64() - m_StartTime);
+	ev.ProcessId = process.Id;
+	ev.Child = process.Child;
 	bool notify;
 	{
 		std::lock_guard lock(m_Lock);
@@ -143,15 +329,32 @@ void Profiler::Add(ProfileEvent ev) {
 		::PostMessage(m_Notify, m_Message, 0, 0);
 }
 
-Profiler::LoadedModule const* Profiler::ModuleAt(ULONG64 address) const {
-	for (auto& m : m_Modules)
+Profiler::LoadedModule const* Profiler::ModuleAt(Process const& process, ULONG64 address) {
+	for (auto& m : process.Modules)
 		if (address >= m.Base && address < m.Base + m.Size)
 			return &m;
 	return nullptr;
 }
 
-std::wstring Profiler::AddressText(ULONG64 address) const {
-	if (auto m = ModuleAt(address))
+//
+// "module!function+0x12": the function from the module's symbols, which are its exports unless a PDB is next to the
+// program or where the image says it was built (dbghelp undecorates the names); "module+0x1234" without one
+//
+std::wstring Profiler::AddressText(Process& process, ULONG64 address) const {
+	auto m = ModuleAt(process, address);
+	if (m && process.SymbolsReady) {
+		BYTE buffer[sizeof(SYMBOL_INFOW) + MAX_SYM_NAME * sizeof(WCHAR)]{};
+		auto symbol = (PSYMBOL_INFOW)buffer;
+		symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+		symbol->MaxNameLen = MAX_SYM_NAME;
+		DWORD64 displacement = 0;
+		std::lock_guard lock(DbgHelpMutex());
+		if (::SymFromAddrW(process.Handle, address, &displacement, symbol) && symbol->NameLen > 0) {
+			std::wstring name(symbol->Name, symbol->NameLen);
+			return displacement ? std::format(L"{}!{}+0x{:X}", m->Name(), name, displacement) : std::format(L"{}!{}", m->Name(), name);
+		}
+	}
+	if (m)
 		return std::format(L"{}+0x{:X}", m->Name(), address - m->Base);
 	return std::format(L"0x{:X}", address);
 }
@@ -160,46 +363,61 @@ void Profiler::Run(std::wstring exe, std::wstring args, std::wstring folder, std
 	auto cmdline = L"\"" + exe + L"\"" + (args.empty() ? L"" : L" " + args);
 	STARTUPINFO si{ sizeof(si) };
 	PROCESS_INFORMATION pi;
-	if (!::CreateProcess(exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS, nullptr,
+	DWORD flags = m_Options.ChildProcesses ? DEBUG_PROCESS : DEBUG_ONLY_THIS_PROCESS;
+	if (!::CreateProcess(exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, flags, nullptr,
 		folder.empty() ? nullptr : folder.c_str(), &si, &pi)) {
 		started.set_value(::GetLastError());
 		return;
 	}
 	m_StartTime = ::GetTickCount64();
+	m_RootId = pi.dwProcessId;
 	started.set_value(ERROR_SUCCESS);	// 'started' is gone once Start sees this
+	{
+		std::lock_guard lock(DbgHelpMutex());
+		// only the images' unwind data and exports are wanted (and a program's own PDB, if it's next to it), with
+		// names undecorated
+		::SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS |
+			SYMOPT_DISABLE_SYMSRV_AUTODETECTION);
+	}
 
 	bool terminated = false;
 	for (bool done = false; !done; ) {
 		if (m_Stop && !terminated) {
-			::TerminateProcess(pi.hProcess, 1);
+			for (auto& [id, process] : m_Processes) {
+				if (::TerminateProcess(process.Handle, 1))
+					continue;
+				if (auto hProcess = ::OpenProcess(PROCESS_TERMINATE, FALSE, id)) {
+					::TerminateProcess(hProcess, 1);
+					::CloseHandle(hProcess);
+				}
+			}
+			if (m_Processes.empty())
+				::TerminateProcess(pi.hProcess, 1);
 			terminated = true;
 		}
 		DEBUG_EVENT ev;
 		if (!::WaitForDebugEventEx(&ev, 200))
 			continue;
 
+		if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT) {
+			ProcessCreated(ev);
+			if (terminated)
+				::TerminateProcess(ev.u.CreateProcessInfo.hProcess, 1);	// one that was being started as Stop came
+			::ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+			continue;
+		}
+		auto it = m_Processes.find(ev.dwProcessId);
+		if (it == m_Processes.end()) {
+			::ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+			continue;
+		}
+		auto& process = it->second;
+
 		DWORD status = DBG_CONTINUE;
 		switch (ev.dwDebugEventCode) {
-			case CREATE_PROCESS_DEBUG_EVENT: {
-				auto& info = ev.u.CreateProcessInfo;
-				m_hProcess = info.hProcess;
-				m_Threads[ev.dwThreadId] = info.hThread;
-				{
-					std::lock_guard lock(DbgHelpMutex());
-					::SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS | SYMOPT_DISABLE_SYMSRV_AUTODETECTION);
-					// no symbol files are wanted (only the images' unwind data), so nothing to search but the program's folder
-					auto search = exe.substr(0, exe.rfind(L'\\'));
-					m_SymbolsReady = ::SymInitializeW(m_hProcess, search.c_str(), FALSE);
-				}
-				ModuleLoaded(info.hFile, (ULONG64)info.lpBaseOfImage, info.lpImageName, info.fUnicode, ev.dwThreadId, true);
-				if (info.hFile)
-					::CloseHandle(info.hFile);
-				break;
-			}
-
 			case LOAD_DLL_DEBUG_EVENT: {
 				auto& info = ev.u.LoadDll;
-				ModuleLoaded(info.hFile, (ULONG64)info.lpBaseOfDll, info.lpImageName, info.fUnicode, ev.dwThreadId, false);
+				ModuleLoaded(process, info.hFile, (ULONG64)info.lpBaseOfDll, info.lpImageName, info.fUnicode, ev.dwThreadId, false);
 				if (info.hFile)
 					::CloseHandle(info.hFile);
 				break;
@@ -207,42 +425,51 @@ void Profiler::Run(std::wstring exe, std::wstring args, std::wstring folder, std
 
 			case UNLOAD_DLL_DEBUG_EVENT: {
 				auto base = (ULONG64)ev.u.UnloadDll.lpBaseOfDll;
-				auto it = std::ranges::find_if(m_Modules, [&](auto& m) { return m.Base == base; });
-				if (it == m_Modules.end())
+				auto module = std::ranges::find_if(process.Modules, [&](auto& m) { return m.Base == base; });
+				if (module == process.Modules.end())
 					break;	// the 64-bit layer's, in a 32-bit process
-				Add({ .Type = ProfileEvent::Kind::ModuleUnloaded, .ThreadId = ev.dwThreadId, .Path = it->Path, .Address = base });
-				if (m_SymbolsReady) {
+				// the thread is in the loader, freeing it for the code that called FreeLibrary
+				auto [caller, where] = FindCaller(process, ev.dwThreadId);
+				Add(process, { .Type = ProfileEvent::Kind::ModuleUnloaded, .ThreadId = ev.dwThreadId, .Path = module->Path,
+					.Caller = std::move(caller), .CallerText = std::move(where), .Address = base });
+				if (process.SymbolsReady) {
 					std::lock_guard lock(DbgHelpMutex());
-					::SymUnloadModule64(m_hProcess, base);
+					::SymUnloadModule64(process.Handle, base);
 				}
-				m_Modules.erase(it);
+				std::erase_if(process.GetProcAddressBreakpoints, [&](auto& bp) { return bp.first >= module->Base && bp.first < module->Base + module->Size; });
+				process.Modules.erase(module);
 				break;
 			}
 
 			case CREATE_THREAD_DEBUG_EVENT:
-				m_Threads[ev.dwThreadId] = ev.u.CreateThread.hThread;
-				Add({ .Type = ProfileEvent::Kind::ThreadStarted, .ThreadId = ev.dwThreadId,
-					.Text = AddressText((ULONG64)ev.u.CreateThread.lpStartAddress) });
+				process.Threads[ev.dwThreadId] = ev.u.CreateThread.hThread;
+				Add(process, { .Type = ProfileEvent::Kind::ThreadStarted, .ThreadId = ev.dwThreadId,
+					.Text = AddressText(process, (ULONG64)ev.u.CreateThread.lpStartAddress) });
 				break;
 
 			case EXIT_THREAD_DEBUG_EVENT:
-				m_Threads.erase(ev.dwThreadId);
-				Add({ .Type = ProfileEvent::Kind::ThreadExited, .ThreadId = ev.dwThreadId, .Code = ev.u.ExitThread.dwExitCode });
+				process.Threads.erase(ev.dwThreadId);
+				process.Stepping.erase(ev.dwThreadId);
+				Add(process, { .Type = ProfileEvent::Kind::ThreadExited, .ThreadId = ev.dwThreadId, .Code = ev.u.ExitThread.dwExitCode });
 				break;
 
 			case EXCEPTION_DEBUG_EVENT: {
 				auto& record = ev.u.Exception.ExceptionRecord;
 				auto code = record.ExceptionCode;
 				auto address = (ULONG64)record.ExceptionAddress;
+				if ((code == EXCEPTION_BREAKPOINT || code == STATUS_WX86_BREAKPOINT) && OnGetProcAddressBreakpoint(process, ev.dwThreadId, address))
+					break;
+				if ((code == EXCEPTION_SINGLE_STEP || code == STATUS_WX86_SINGLE_STEP) && OnSingleStep(process, ev.dwThreadId))
+					break;
 				if (code == EXCEPTION_BREAKPOINT || code == STATUS_WX86_BREAKPOINT) {
 					// the loader's breakpoint once the static imports are in (a 32-bit process has the 64-bit layer's first)
-					bool loader = !m_LoaderBreakpoint && (code == (m_Wow64 ? STATUS_WX86_BREAKPOINT : EXCEPTION_BREAKPOINT));
+					bool loader = !process.LoaderBreakpoint && (code == (process.Wow64 ? STATUS_WX86_BREAKPOINT : EXCEPTION_BREAKPOINT));
 					if (loader) {
-						m_LoaderBreakpoint = true;
-						Add({ .Type = ProfileEvent::Kind::StaticImportsLoaded, .ThreadId = ev.dwThreadId });
+						process.LoaderBreakpoint = true;
+						Add(process, { .Type = ProfileEvent::Kind::StaticImportsLoaded, .ThreadId = ev.dwThreadId });
 					}
-					else if (!(m_Wow64 && code == EXCEPTION_BREAKPOINT && !m_LoaderBreakpoint)) {
-						Add({ .Type = ProfileEvent::Kind::Exception, .ThreadId = ev.dwThreadId, .Text = AddressText(address),
+					else if (!(process.Wow64 && code == EXCEPTION_BREAKPOINT && !process.LoaderBreakpoint)) {
+						Add(process, { .Type = ProfileEvent::Kind::Exception, .ThreadId = ev.dwThreadId, .Text = AddressText(process, address),
 							.Address = address, .Code = code, .FirstChance = ev.u.Exception.dwFirstChance != 0 });
 					}
 					break;	// continued: nothing else would handle it
@@ -251,12 +478,12 @@ void Profiler::Run(std::wstring exe, std::wstring args, std::wstring folder, std
 				// a thread's name (SetThreadDescription's old way), and debug output that comes as OUTPUT_DEBUG_STRING_EVENT too
 				if (code == 0x406D1388 || code == DBG_PRINTEXCEPTION_C || code == DBG_PRINTEXCEPTION_WIDE_C)
 					break;
-				auto where = AddressText(address);
+				auto where = AddressText(process, address);
 				if (auto name = ExceptionName(code))
 					where = std::format(L"{} at {}", name, where);
 				else
 					where = L"at " + where;
-				Add({ .Type = ProfileEvent::Kind::Exception, .ThreadId = ev.dwThreadId, .Text = std::move(where),
+				Add(process, { .Type = ProfileEvent::Kind::Exception, .ThreadId = ev.dwThreadId, .Text = std::move(where),
 					.Address = address, .Code = code, .FirstChance = ev.u.Exception.dwFirstChance != 0 });
 				break;
 			}
@@ -267,58 +494,87 @@ void Profiler::Run(std::wstring exe, std::wstring args, std::wstring folder, std
 				SIZE_T read = 0;
 				if (info.fUnicode) {
 					text.resize(info.nDebugStringLength);
-					::ReadProcessMemory(m_hProcess, info.lpDebugStringData, text.data(), text.size() * sizeof(WCHAR), &read);
+					::ReadProcessMemory(process.Handle, info.lpDebugStringData, text.data(), text.size() * sizeof(WCHAR), &read);
 					text.resize(read / sizeof(WCHAR));
+					// the length may be in bytes: what follows the null isn't the string's
+					text.resize(wcsnlen(text.c_str(), text.size()));
 				}
 				else {
 					std::string ansi(info.nDebugStringLength, '\0');
-					::ReadProcessMemory(m_hProcess, info.lpDebugStringData, ansi.data(), ansi.size(), &read);
+					::ReadProcessMemory(process.Handle, info.lpDebugStringData, ansi.data(), ansi.size(), &read);
 					ansi.resize(read);
 					text = (PCWSTR)CString(ansi.c_str());
 				}
 				while (!text.empty() && (text.back() == L'\0' || text.back() == L'\n' || text.back() == L'\r'))
 					text.pop_back();
-				Add({ .Type = ProfileEvent::Kind::DebugOutput, .ThreadId = ev.dwThreadId, .Text = std::move(text) });
+				Add(process, { .Type = ProfileEvent::Kind::DebugOutput, .ThreadId = ev.dwThreadId, .Text = std::move(text) });
 				break;
 			}
 
 			case RIP_EVENT:
-				Add({ .Type = ProfileEvent::Kind::Error, .ThreadId = ev.dwThreadId,
+				Add(process, { .Type = ProfileEvent::Kind::Error, .ThreadId = ev.dwThreadId,
 					.Text = std::format(L"The process ended in a way the debugger couldn't follow (error {})", ev.u.RipInfo.dwError) });
 				break;
 
 			case EXIT_PROCESS_DEBUG_EVENT:
-				Add({ .Type = ProfileEvent::Kind::ProcessExited, .ThreadId = ev.dwThreadId, .Code = ev.u.ExitProcess.dwExitCode });
-				done = true;
+				Add(process, { .Type = ProfileEvent::Kind::ProcessExited, .ThreadId = ev.dwThreadId, .Code = ev.u.ExitProcess.dwExitCode });
+				if (process.SymbolsReady) {
+					std::lock_guard lock(DbgHelpMutex());
+					::SymCleanup(process.Handle);
+				}
+				// the system closes the handles of the process and its threads it gave the debugger
+				m_Processes.erase(it);
+				// done when the program and the processes it started that are debugged have all ended
+				done = m_Processes.empty();
 				break;
 		}
 		::ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
 	}
 
-	if (m_SymbolsReady) {
-		std::lock_guard lock(DbgHelpMutex());
-		::SymCleanup(m_hProcess);
-	}
 	::CloseHandle(pi.hThread);
 	::CloseHandle(pi.hProcess);
-	m_Threads.clear();
+	m_Processes.clear();
 	m_Running = false;
 	::PostMessage(m_Notify, m_Message, 0, 0);
 }
 
-void Profiler::ModuleLoaded(HANDLE hFile, ULONG64 base, PVOID imageName, bool unicode, DWORD tid, bool process) {
+void Profiler::ProcessCreated(DEBUG_EVENT const& ev) {
+	auto& info = ev.u.CreateProcessInfo;
+	auto& process = m_Processes[ev.dwProcessId];
+	process.Id = ev.dwProcessId;
+	process.Handle = info.hProcess;
+	process.Child = ev.dwProcessId != m_RootId;
+	process.Threads[ev.dwThreadId] = info.hThread;
+	auto [machine, size] = ReadImageHeader(info.hFile);
+	process.Machine = machine ? machine : m_Machine;
+#ifdef _WIN64
+	process.Wow64 = process.Machine == IMAGE_FILE_MACHINE_I386;
+#endif
+	{
+		std::lock_guard lock(DbgHelpMutex());
+		// no symbol server: a PDB next to the program, or where the image says it was built
+		auto path = PathFromHandle(info.hFile);
+		auto search = path.substr(0, path.rfind(L'\\'));
+		process.SymbolsReady = ::SymInitializeW(process.Handle, search.empty() ? nullptr : search.c_str(), FALSE);
+	}
+	ModuleLoaded(process, info.hFile, (ULONG64)info.lpBaseOfImage, info.lpImageName, info.fUnicode, ev.dwThreadId, true);
+	if (info.hFile)
+		::CloseHandle(info.hFile);
+}
+
+void Profiler::ModuleLoaded(Process& process, HANDLE hFile, ULONG64 base, PVOID imageName, bool unicode, DWORD tid, bool first) {
 	auto path = PathFromHandle(hFile);
 	if (path.empty() && imageName) {
 		// a pointer, in the process, to the name (it may be missing, too)
 		ULONG64 address = 0;
-		::ReadProcessMemory(m_hProcess, imageName, &address, m_Wow64 ? 4 : sizeof(PVOID), nullptr);
+		::ReadProcessMemory(process.Handle, imageName, &address, process.Wow64 ? 4 : sizeof(PVOID), nullptr);
 		if (address) {
 			WCHAR name[MAX_PATH]{};
 			if (unicode)
-				::ReadProcessMemory(m_hProcess, (PVOID)address, name, sizeof(name) - sizeof(WCHAR), nullptr);
+				::ReadProcessMemory(process.Handle, (PVOID)address, name, sizeof(name) - sizeof(WCHAR), nullptr);
 			else {
 				char ansi[MAX_PATH]{};
-				::ReadProcessMemory(m_hProcess, (PVOID)address, ansi, sizeof(ansi) - 1, nullptr);
+				::ReadProcessMemory(process.Handle, (PVOID)address, ansi, sizeof(ansi) - 1, nullptr);
 				::MultiByteToWideChar(CP_ACP, 0, ansi, -1, name, _countof(name));
 			}
 			path = name;
@@ -326,87 +582,151 @@ void Profiler::ModuleLoaded(HANDLE hFile, ULONG64 base, PVOID imageName, bool un
 	}
 	auto [machine, size] = ReadImageHeader(hFile);
 	// a 32-bit process has the 64-bit layer that runs it (its ntdll, wow64*.dll) too: not the program's
-	if (machine && machine != m_Machine)
+	if (machine && machine != process.Machine)
 		return;
 
-	m_Modules.push_back({ path, base, size });
-	if (!process && !m_Ntdll)
-		m_Ntdll = base;	// the loader is always the first
-	if (m_SymbolsReady) {
+	auto& module = process.Modules.emplace_back(path, base, size);
+	if (!first && !process.Ntdll)
+		process.Ntdll = base;	// the loader is always the first
+	if (process.SymbolsReady) {
 		std::lock_guard lock(DbgHelpMutex());
-		::SymLoadModuleExW(m_hProcess, nullptr, path.c_str(), nullptr, base, size, nullptr, 0);
+		::SymLoadModuleExW(process.Handle, nullptr, path.c_str(), nullptr, base, size, nullptr, 0);
 	}
-	if (process)
-		Add({ .Type = ProfileEvent::Kind::ProcessStarted, .ThreadId = tid, .Path = std::move(path), .Address = base });
-	else
-		Add({ .Type = ProfileEvent::Kind::ModuleLoaded, .ThreadId = tid, .Path = std::move(path), .Caller = FindCaller(tid), .Address = base });
+	if (m_Options.GetProcAddress && _wcsicmp(module.Name(), L"kernelbase.dll") == 0)
+		SetGetProcAddressBreakpoints(process, module);
+	if (first)
+		Add(process, { .Type = ProfileEvent::Kind::ProcessStarted, .ThreadId = tid, .Path = std::move(path), .Address = base });
+	else {
+		auto [caller, where] = FindCaller(process, tid);
+		Add(process, { .Type = ProfileEvent::Kind::ModuleLoaded, .ThreadId = tid, .Path = std::move(path),
+			.Caller = std::move(caller), .CallerText = std::move(where), .Address = base });
+	}
+}
+
+bool Profiler::WriteByte(Process& process, ULONG64 address, BYTE value) {
+	auto p = (PVOID)address;
+	DWORD protect = 0;
+	if (!::VirtualProtectEx(process.Handle, p, 1, PAGE_EXECUTE_READWRITE, &protect))
+		return false;
+	bool ok = ::WriteProcessMemory(process.Handle, p, &value, 1, nullptr);
+	::VirtualProtectEx(process.Handle, p, 1, protect, &protect);
+	::FlushInstructionCache(process.Handle, p, 1);
+	return ok;
 }
 
 //
-// The thread that loads a module is stopped in the loader (mapping it): the first frame up its stack that isn't
-// the loader's or LoadLibrary's is the code that asked for the module. Only the loader's frames: the loader itself,
-// for the static imports and what they bring in
+// kernel32's GetProcAddress calls kernelbase's GetProcAddressForCaller, and Windows' own DLLs call kernelbase's
+// GetProcAddress, which doesn't: both get a breakpoint at their first instruction (their first two arguments are the
+// same). When a thread hits one, its arguments are read, the instruction is put back and the thread runs it alone
+// (the trap flag); the single step that follows puts the breakpoint back. A call another thread makes in that
+// instruction's time isn't seen
 //
-std::wstring Profiler::FindCaller(DWORD tid) {
-	auto it = m_Threads.find(tid);
-	if (it == m_Threads.end() || !m_SymbolsReady)
+void Profiler::SetGetProcAddressBreakpoints(Process& process, LoadedModule const& kernelbase) {
+	PEFile pe;
+	if (!pe.Open(kernelbase.Path))
+		return;
+	for (auto& e : pe.GetExports()) {
+		if ((e.FuncName != "GetProcAddress" && e.FuncName != "GetProcAddressForCaller") || !e.ForwarderName.empty() || e.FuncRVA == 0)
+			continue;
+		auto address = kernelbase.Base + e.FuncRVA;
+		BYTE original = 0;
+		if (::ReadProcessMemory(process.Handle, (PVOID)address, &original, 1, nullptr) && WriteByte(process, address, 0xCC))
+			process.GetProcAddressBreakpoints[address] = original;
+	}
+}
+
+bool Profiler::OnGetProcAddressBreakpoint(Process& process, DWORD tid, ULONG64 address) {
+	auto bp = process.GetProcAddressBreakpoints.find(address);
+	if (bp == process.GetProcAddressBreakpoints.end())
+		return false;
+	auto thread = process.Threads.find(tid);
+	ThreadContext context;
+	if (thread == process.Threads.end() || !context.Get(thread->second, process.Wow64))
+		return false;
+	auto [hModule, procName] = context.Arguments(process.Handle);
+	// back to the instruction the breakpoint replaced, which runs once it's back in place, alone
+	context.SetPc(address);
+	context.SetTrapFlag();
+	if (!context.Set(thread->second))
+		return false;
+	WriteByte(process, address, bp->second);
+	process.Stepping[tid] = address;
+
+	ProfileEvent ev{ .Type = ProfileEvent::Kind::GetProcAddress, .ThreadId = tid, .Address = hModule };
+	if (procName <= 0xFFFF)
+		ev.Ordinal = (WORD)procName;
+	else {
+		char name[512]{};
+		SIZE_T read = 0;
+		::ReadProcessMemory(process.Handle, (PVOID)procName, name, sizeof(name) - 1, &read);
+		if (read == 0) {
+			// the name may end before a page that isn't readable
+			for (SIZE_T i = 0; i < sizeof(name) - 1 && ::ReadProcessMemory(process.Handle, (PVOID)(procName + i), name + i, 1, nullptr) && name[i]; i++)
+				;
+		}
+		ev.Function = name;
+	}
+	// a null handle is the program's module; a handle with its low bits set is a file mapped as data
+	if (hModule == 0 && !process.Modules.empty())
+		ev.Path = process.Modules.front().Path;
+	else if (auto m = ModuleAt(process, hModule); m && m->Base == hModule)
+		ev.Path = m->Path;
+	std::tie(ev.Caller, ev.CallerText) = FindCaller(process, tid);
+	Add(process, std::move(ev));
+	return true;
+}
+
+bool Profiler::OnSingleStep(Process& process, DWORD tid) {
+	auto step = process.Stepping.find(tid);
+	if (step == process.Stepping.end())
+		return false;
+	if (process.GetProcAddressBreakpoints.contains(step->second))
+		WriteByte(process, step->second, 0xCC);
+	process.Stepping.erase(step);
+	return true;
+}
+
+//
+// The thread is stopped in the loader (mapping or freeing a module) or in GetProcAddress: the first frame up its
+// stack that isn't the loader's, kernelbase's or kernel32's is the code that asked. Only the loader's frames: the
+// loader itself, for the static imports and what they bring in
+//
+std::pair<std::wstring, std::wstring> Profiler::FindCaller(Process& process, DWORD tid) {
+	auto it = process.Threads.find(tid);
+	ThreadContext context;
+	if (it == process.Threads.end() || !process.SymbolsReady || !context.Get(it->second, process.Wow64))
 		return {};
 	auto hThread = it->second;
 
 	STACKFRAME64 frame{};
 	frame.AddrPC.Mode = frame.AddrStack.Mode = frame.AddrFrame.Mode = AddrModeFlat;
-	DWORD machine;
-	PVOID context;
-#if defined(_M_X64)
-	CONTEXT ctx{};
-	WOW64_CONTEXT wctx{};
-	if (m_Wow64) {
-		wctx.ContextFlags = WOW64_CONTEXT_FULL;
-		if (!::Wow64GetThreadContext(hThread, &wctx))
-			return {};
-		machine = IMAGE_FILE_MACHINE_I386;
-		frame.AddrPC.Offset = wctx.Eip;
-		frame.AddrStack.Offset = wctx.Esp;
-		frame.AddrFrame.Offset = wctx.Ebp;
-		context = &wctx;
-	}
-	else {
-		ctx.ContextFlags = CONTEXT_FULL;
-		if (!::GetThreadContext(hThread, &ctx))
-			return {};
-		machine = IMAGE_FILE_MACHINE_AMD64;
-		frame.AddrPC.Offset = ctx.Rip;
-		frame.AddrStack.Offset = ctx.Rsp;
-		frame.AddrFrame.Offset = ctx.Rbp;
-		context = &ctx;
-	}
-#elif defined(_M_IX86)
-	CONTEXT ctx{};
-	ctx.ContextFlags = CONTEXT_FULL;
-	if (!::GetThreadContext(hThread, &ctx))
-		return {};
-	machine = IMAGE_FILE_MACHINE_I386;
-	frame.AddrPC.Offset = ctx.Eip;
-	frame.AddrStack.Offset = ctx.Esp;
-	frame.AddrFrame.Offset = ctx.Ebp;
-	context = &ctx;
-#else
-	return {};
-#endif
+	frame.AddrPC.Offset = context.Pc();
+	frame.AddrStack.Offset = context.Sp();
+	frame.AddrFrame.Offset = context.Fp();
 
-	std::lock_guard lock(DbgHelpMutex());
-	for (int i = 0; i < 64; i++) {
-		if (!::StackWalk64(machine, m_hProcess, hThread, &frame, context, nullptr, ::SymFunctionTableAccess64, ::SymGetModuleBase64, nullptr))
+	LoadedModule const* caller = nullptr;
+	ULONG64 pc = 0;
+	{
+		std::lock_guard lock(DbgHelpMutex());
+		for (int i = 0; i < 64; i++) {
+			if (!::StackWalk64(context.Machine(), process.Handle, hThread, &frame, context.Raw(), nullptr,
+				::SymFunctionTableAccess64, ::SymGetModuleBase64, nullptr))
+				break;
+			if (frame.AddrPC.Offset == 0)
+				break;
+			auto m = ModuleAt(process, frame.AddrPC.Offset);
+			if (!m)
+				continue;
+			auto name = m->Name();
+			if (m->Base == process.Ntdll || _wcsicmp(name, L"kernelbase.dll") == 0 || _wcsicmp(name, L"kernel32.dll") == 0)
+				continue;
+			caller = m;
+			pc = frame.AddrPC.Offset;
 			break;
-		if (frame.AddrPC.Offset == 0)
-			break;
-		auto m = ModuleAt(frame.AddrPC.Offset);
-		if (!m)
-			continue;
-		auto name = m->Name();
-		if (m->Base == m_Ntdll || _wcsicmp(name, L"kernelbase.dll") == 0 || _wcsicmp(name, L"kernel32.dll") == 0)
-			continue;
-		return m->Path;
+		}
 	}
-	return {};
+	if (!caller)
+		return {};
+	// the return address, as a debugger's call stack shows it
+	return { caller->Path, AddressText(process, pc) };
 }

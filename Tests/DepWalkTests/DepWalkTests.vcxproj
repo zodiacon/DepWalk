@@ -95,6 +95,7 @@
     <ClCompile Include="..\..\DepWalk\ApiSets.cpp" />
     <ClCompile Include="..\..\DepWalk\FileDetails.cpp" />
     <ClCompile Include="..\..\DepWalk\ModuleResolver.cpp" />
+    <ClCompile Include="..\..\DepWalk\Profiler.cpp" />
     <ClCompile Include="..\..\DepWalk\RecentFilesManager.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -110,6 +111,7 @@
     <None Include="..\Fixtures\FixtureGone.def" />
     <None Include="..\Fixtures\FixtureLib.cpp" />
     <None Include="..\Fixtures\FixtureLib.def" />
+    <None Include="..\Fixtures\FixtureRun.cpp" />
     <None Include="..\Fixtures\StubGone.def" />
     <None Include="..\Fixtures\StubKernel32.def" />
   </ItemGroup>

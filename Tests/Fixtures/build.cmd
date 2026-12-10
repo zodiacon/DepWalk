@@ -19,6 +19,9 @@ call :dll FixtureLib "%OUT%" "%OBJ%\StubKernel32.lib" "%OBJ%\StubGone.lib" || ex
 call :exe FixtureApp "%OBJ%\FixtureLib.lib" "%OBJ%\FixtureGone.lib" "%OBJ%\FixtureDelay.lib" || exit /b 1
 cl %CLFLAGS% /Zl "/Fo%OBJ%\FixtureClean.obj" "%SRC%FixtureClean.cpp" || exit /b 1
 link /nologo /incremental:no /nodefaultlib /entry:Start /subsystem:console "/out:%OUT%\FixtureClean.exe" "%OBJ%\FixtureClean.obj" "%OBJ%\FixtureLib.lib" || exit /b 1
+rem with a PDB, unoptimized, so the profiler's callers are named after its functions
+cl /nologo /c /Od /GS- /W3 /MT /Zi "/Fd%OBJ%\FixtureRun.compile.pdb" "/Fo%OBJ%\FixtureRun.obj" "%SRC%FixtureRun.cpp" || exit /b 1
+link /nologo /incremental:no /debug /subsystem:console "/pdb:%OUT%\FixtureRun.pdb" "/out:%OUT%\FixtureRun.exe" "%OBJ%\FixtureRun.obj" || exit /b 1
 exit /b 0
 
 rem :dll <name> <output folder> [libraries...]: no C runtime and no entry point, so the DLL imports nothing

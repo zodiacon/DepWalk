@@ -108,8 +108,15 @@ public:
 	void SetFilter(std::wstring const& text);
 	// selects the next (or previous) tree node whose module's name contains text; false if there's none
 	bool FindInTree(std::wstring const& text, bool next);
-	// writes a text report (summary, problems, the tree and the modules) or the module list as CSV, in UTF-8
-	bool SaveReport(PCWSTR path, bool csv) const;
+	enum class ReportFormat {
+		Text,	// the summary, problems, security warnings, the tree, the modules and the profile log
+		Csv,	// the module list
+		Json,	// all the text report has, structured
+	};
+	// the format a report file's extension asks for: .csv, .json, else text
+	static ReportFormat ReportFormatOf(PCWSTR path);
+	// writes a report in UTF-8 (with a BOM, but for JSON)
+	bool SaveReport(PCWSTR path, ReportFormat format) const;
 	CString GetColumnText(HWND h, int row, int col) const;
 	int GetRowImage(HWND h, int row, int col) const;
 	void OnTreeSelChanged(HWND tree, HTREEITEM hOld, HTREEITEM hNew);
@@ -125,10 +132,12 @@ public:
 	bool CanProfile() const;	// the root is a user-mode program and it isn't running already
 	bool IsProfiling() const;
 	bool HasLog() const;
-	bool StartProfiling(std::wstring const& args, std::wstring const& folder, bool clearLog, std::wstring& error);
+	bool StartProfiling(std::wstring const& args, std::wstring const& folder, ProfileOptions const& options, bool clearLog,
+		std::wstring& error);
 	// what the last run had (the folder defaults to the program's)
 	std::wstring const& ProfileArguments() const;
 	std::wstring ProfileFolder() const;
+	ProfileOptions const& GetProfileOptions() const;
 
 	// a function that a module imports or exports (FindFunctions)
 	struct FunctionMatch {
@@ -200,7 +209,7 @@ private:
 		Name, Path, FileTime, LinkTime, FileSize, LinkChecksum, Arch, Subsystem, ImageBase, OSVersion, ApiSetHost,
 		Hint, Ordinal, UndecoratedName, ForwardedName, RVA, NameRVA,
 		FileVersion, ProductVersion, Company, Description, Signer, Security, LoadAddress,
-		LogTime, LogEvent, LogThread, LogDetails,
+		LogTime, LogEvent, LogThread, LogDetails, LogProcess,
 	};
 	// the module list's columns, which the CSV report has too
 	struct ModuleColumn {
@@ -218,6 +227,9 @@ private:
 	void WriteTreeReport(std::wstring& out, HTREEITEM hItem, int depth) const;
 	std::wstring TextReport() const;
 	std::wstring CsvReport() const;
+	std::wstring JsonReport() const;
+	// a missing function's line in the reports: the name (with its undecorated form) or "#ordinal"
+	static std::wstring FunctionReportText(PEImportFunction const& func);
 	// selects the tree node a module's imports are shown under; row is in the module list
 	bool LocateInTree(int row);
 	// the module the file commands act on: the module list's selected row if the list has the focus, else the tree's node
@@ -245,8 +257,9 @@ private:
 	bool IsApiSetHost(std::wstring const& path) const;
 	// a module the profiled program loaded that the tree doesn't have, under the module that asked for it (or the root)
 	ModuleInfo* AddDynamicModule(std::wstring const& path, std::wstring const& caller);
-	static PCWSTR LogEventName(ProfileEvent const& ev);
-	std::wstring LogDetails(ProfileEvent const& ev) const;
+	// the module with this path (or another of its file's), in the tree or an API set host that isn't: what a
+	// GetProcAddress call's handle is checked against
+	ModuleInfo const* FindExporter(std::wstring const& path);
 	static std::wstring LogTime(DWORD ms);
 	void BuildSummary();
 	// a node the tree marks as an error: a missing module, or one with imports it doesn't export
@@ -302,6 +315,7 @@ private:
 	std::vector<ProfileEvent> m_Log;
 	std::unique_ptr<Profiler> m_Profiler;
 	std::wstring m_ProfileArgs, m_ProfileFolder;
+	ProfileOptions m_ProfileOptions;
 	// FindModule's: the modules' files by ID, for the first m_FileIdsDone modules
 	std::unordered_map<std::wstring, ModuleInfo*> m_ModuleFileIds;
 	size_t m_FileIdsDone{ 0 };

@@ -349,6 +349,7 @@
     <ClInclude Include="CompareDlg.h" />
     <ClInclude Include="FindFunctionDlg.h" />
     <ClInclude Include="Profiler.h" />
+    <ClInclude Include="Json.h" />
     <ClInclude Include="ApiSets.h" />
     <ClInclude Include="AppSettings.h" />
     <ClInclude Include="Interfaces.h" />

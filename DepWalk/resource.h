@@ -57,6 +57,8 @@
 #define IDC_NEWER                       1018
 #define IDC_BROWSE                      1019
 #define IDC_SWAP                        1020
+#define IDC_CHILDPROCESSES              1021
+#define IDC_GETPROCADDRESS              1022
 #define IDC_COPYINFO                    1005
 #define ID_WINDOW_CLOSE                 32772
 #define ID_WINDOW_CLOSE_ALL             32773
@@ -93,7 +95,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        232
 #define _APS_NEXT_COMMAND_VALUE         32801
-#define _APS_NEXT_CONTROL_VALUE         1021
+#define _APS_NEXT_CONTROL_VALUE         1023
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

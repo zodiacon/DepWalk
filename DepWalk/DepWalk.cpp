@@ -48,7 +48,7 @@ namespace {
 			return {};
 		if (argc != 4) {
 			Print(L"Usage: DepWalk /report <output file> <image file>\r\n"
-				L"  A .csv output gets the module list; any other, the text report.\r\n"
+				L"  A .csv output gets the module list, a .json one the JSON report; any other, the text report.\r\n"
 				L"  Exit code: 0 no problems, 1 missing modules or functions, 2 failed.");
 			return 2;
 		}

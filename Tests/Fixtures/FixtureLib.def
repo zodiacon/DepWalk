@@ -3,7 +3,9 @@ EXPORTS
 	Add
 	Multiply
 	Hidden @3 NONAME
+	?Decorated@@YAHH@Z
 	FwdByName=kernel32.GetTickCount
 	FwdByOrdinal=FixtureGone.#1
 	FwdMissing=kernel32.NoSuchFunctionInKernel32
+	FwdDecorated=kernel32.?NoSuchCpp@@YAHXZ
 	FwdNoName=FixtureGone.#1 @7 NONAME

@@ -5,7 +5,8 @@
 // rest use the system's own files, checking only what holds on any Windows 10 or later. The report tests run
 // DepWalk itself (DepWalk64.exe or DepWalk.exe, built into the same folder) with /report.
 //
-// What needs a window (the tree, the lists, Compare, profiling) isn't covered, except through /report.
+// The profiler is run on FixtureRun.exe. What needs a window (the tree, the lists, Compare, what the view does with
+// the profiler's events) isn't covered, except through /report.
 
 #include "pch.h"
 #include "PEFile.h"
@@ -13,6 +14,8 @@
 #include "ApiSets.h"
 #include "FileDetails.h"
 #include "RecentFilesManager.h"
+#include "Profiler.h"
+#include "Json.h"
 
 #include <cstdio>
 #include <fstream>
@@ -238,6 +241,63 @@ static std::wstring ReadUtf8(std::wstring const& path) {
 	return text;
 }
 
+static bool EndsWith(std::wstring const& text, std::wstring const& end) {
+	return text.size() >= end.size() && _wcsicmp(text.c_str() + text.size() - end.size(), end.c_str()) == 0;
+}
+
+// the brackets nest, outside of strings
+static bool IsBalancedJson(std::wstring const& text) {
+	std::wstring open;
+	bool inString = false;
+	for (size_t i = 0; i < text.size(); i++) {
+		auto ch = text[i];
+		if (inString) {
+			if (ch == L'\\')
+				i++;
+			else if (ch == L'"')
+				inString = false;
+			continue;
+		}
+		if (ch == L'"')
+			inString = true;
+		else if (ch == L'{' || ch == L'[')
+			open += ch;
+		else if (ch == L'}' || ch == L']') {
+			if (open.empty() || open.back() != (ch == L'}' ? L'{' : L'['))
+				return false;
+			open.pop_back();
+		}
+	}
+	return open.empty() && !inString;
+}
+
+// runs the program under the profiler to its end (a minute at most) and returns what happened
+static std::vector<ProfileEvent> Profile(std::wstring const& exe, ProfileOptions const& options) {
+	Profiler profiler;
+	std::wstring error;
+	if (!profiler.Start(exe, L"", L"", Machine, options, nullptr, 0, error)) {
+		wprintf(L"        (can't profile: %s)\n", error.c_str());
+		return {};
+	}
+	std::vector<ProfileEvent> events;
+	auto start = ::GetTickCount64();
+	while (profiler.IsRunning()) {
+		if (::GetTickCount64() - start > 60000) {
+			wprintf(L"        (still running after a minute: stopped)\n");
+			profiler.Stop();
+			start = ::GetTickCount64();
+		}
+		std::ranges::move(profiler.TakeEvents(), std::back_inserter(events));
+		::Sleep(50);
+	}
+	std::ranges::move(profiler.TakeEvents(), std::back_inserter(events));
+	// DEPWALK_TESTS_EVENTS=1 prints them, as the log would show them
+	if (::GetEnvironmentVariable(L"DEPWALK_TESTS_EVENTS", nullptr, 0))
+		for (auto& e : events)
+			wprintf(L"        %6u %5u %5u  %-25s %s\n", e.Time, e.ProcessId, e.ThreadId, e.Name(), e.Details().c_str());
+	return events;
+}
+
 // ---- PEFile ---------------------------------------------------------------------
 
 TEST(PE_OpenFailsForMissingFile) {
@@ -272,8 +332,8 @@ TEST(PE_Headers) {
 
 TEST(PE_ExportsByName) {
 	auto pe = OpenPE(Fixture(L"FixtureLib.dll"));
-	CHECK(pe.GetExports().size() == 7);
-	for (auto name : { "Add", "Multiply" }) {
+	CHECK(pe.GetExports().size() == 9);
+	for (auto name : { "Add", "Multiply", "?Decorated@@YAHH@Z" }) {
 		auto e = FindExport(pe, name);
 		CHECK(e && e->FuncRVA != 0 && e->NameRVA != 0 && e->ForwarderName.empty());
 	}
@@ -306,6 +366,8 @@ TEST(PE_Forwarders) {
 	CHECK(byOrdinal && byOrdinal->ForwarderName == "FixtureGone.#1");
 	auto missing = FindExport(pe, "FwdMissing");
 	CHECK(missing && missing->ForwarderName == "kernel32.NoSuchFunctionInKernel32");
+	auto decorated = FindExport(pe, "FwdDecorated");
+	CHECK(decorated && decorated->ForwarderName == "kernel32.?NoSuchCpp@@YAHXZ");
 	// forwarded and exported by ordinal only: LIEF names it after its forwarder, and doesn't mark it forwarded
 	auto noName = FindExport(pe, 7);
 	CHECK(noName != nullptr);
@@ -319,11 +381,11 @@ TEST(PE_ImportsByNameAndOrdinal) {
 	auto pe = OpenPE(Fixture(L"FixtureApp.exe"));
 	auto lib = FindImport(pe.GetImports(), "FixtureLib.dll");
 	CHECK(lib != nullptr);
-	for (auto name : { "Add", "Multiply", "FwdByName", "FwdByOrdinal", "FwdMissing" })
+	for (auto name : { "Add", "Multiply", "FwdByName", "FwdByOrdinal", "FwdMissing", "FwdDecorated" })
 		CHECK(ImportsName(lib, name));
 	CHECK(ImportsOrdinal(lib, 3));		// Hidden
 	CHECK(ImportsOrdinal(lib, 7));		// FwdNoName
-	CHECK(lib && lib->Functions.size() == 7);
+	CHECK(lib && lib->Functions.size() == 8);
 	CHECK(ImportsName(FindImport(pe.GetImports(), "FixtureGone.dll"), "GoneFunc"));
 	CHECK(FindImport(pe.GetImports(), "kernel32.dll") != nullptr);	// the C runtime's
 	CHECK(FindImport(pe.GetImports(), "FixtureDelay.dll") == nullptr);
@@ -619,9 +681,11 @@ TEST(Report_Problems) {
 	CHECK_CONTAINS(text, L"File:                  " + Fixture(L"FixtureApp.exe") + L"\r\n");
 	// the missing module, found through the forwarders first, and the function kernel32 doesn't have
 	CHECK_CONTAINS(text, L"FixtureGone.dll  [not found]  [forwarded]\r\n    FixtureApp.exe > FixtureLib.dll > FixtureGone.dll\r\n");
-	CHECK_CONTAINS(text, L"kernel32.dll doesn't export 1 function imported through:\r\n    FixtureApp.exe > FixtureLib.dll > kernel32.dll\r\n        NoSuchFunctionInKernel32\r\n");
+	CHECK_CONTAINS(text, L"kernel32.dll doesn't export 2 functions imported through:\r\n    FixtureApp.exe > FixtureLib.dll > kernel32.dll\r\n");
+	CHECK_CONTAINS(text, L"\r\n        NoSuchFunctionInKernel32\r\n");
+	CHECK_CONTAINS(text, L"\r\n        ?NoSuchCpp@@YAHXZ  (int __cdecl NoSuchCpp(void))\r\n");	// with its undecorated name
 	// the tree
-	CHECK_CONTAINS(text, L"\r\nFixtureApp.exe\r\n    FixtureLib.dll\r\n        kernel32.dll  [forwarded]  [1 missing function]\r\n");
+	CHECK_CONTAINS(text, L"\r\nFixtureApp.exe\r\n    FixtureLib.dll\r\n        kernel32.dll  [forwarded]  [2 missing functions]\r\n");
 	CHECK_CONTAINS(text, L"\r\n        FixtureGone.dll  [not found]  [forwarded]\r\n    FixtureGone.dll  [not found]\r\n");
 	CHECK_CONTAINS(text, L"\r\n    kernel32.dll  [repeated]\r\n");	// the C runtime's imports, under FixtureLib's forwarded node first
 	CHECK_CONTAINS(text, L"\r\n    FixtureDelay.dll  [delay-load]\r\n\r\nModules\r\n");	// delay-loads come last
@@ -653,6 +717,199 @@ TEST(Report_Failure) {
 	auto output = dir.File(L"report.txt");
 	CHECK(RunReport(output, Fixture(L"NoSuchFile.exe")) == 2);
 	CHECK(!FileExists(output));
+}
+
+TEST(Report_Json) {
+	TempDir dir;
+	auto output = dir.File(L"report.json");
+	CHECK(RunReport(output, Fixture(L"FixtureApp.exe")) == 1);
+	CHECK(!ReadBytes(output).starts_with("\xEF\xBB\xBF"));	// JSON has no BOM
+	auto text = ReadUtf8(output);
+	CHECK(text.starts_with(L"{\r\n\t\"file\": " + JsonWriter::Quote(Fixture(L"FixtureApp.exe")) + L",\r\n"));
+	CHECK(text.ends_with(L"}\r\n"));
+	CHECK(IsBalancedJson(text));
+	CHECK_CONTAINS(text, L"\t\"summary\": {\r\n\t\t\"modules\": ");
+	// the problems, with the path to each
+	CHECK_CONTAINS(text, L"\"kind\": \"missingModule\",\r\n\t\t\t\"module\": \"FixtureGone.dll\",\r\n\t\t\t\"reason\": \"notFound\",\r\n"
+		L"\t\t\t\"path\": [\r\n\t\t\t\t\"FixtureApp.exe\",\r\n\t\t\t\t\"FixtureLib.dll\",\r\n\t\t\t\t\"FixtureGone.dll\"\r\n\t\t\t]\r\n");
+	CHECK_CONTAINS(text, L"\"kind\": \"missingFunctions\",\r\n\t\t\t\"module\": \"kernel32.dll\",\r\n");
+	CHECK_CONTAINS(text, L"\"name\": \"NoSuchFunctionInKernel32\"\r\n");
+	CHECK_CONTAINS(text, L"\"name\": \"?NoSuchCpp@@YAHXZ\",\r\n\t\t\t\t\t\"undecorated\": \"int __cdecl NoSuchCpp(void)\"\r\n");
+	// the tree, with each node's flags
+	CHECK_CONTAINS(text, L"\t\"tree\": {\r\n\t\t\"name\": \"FixtureApp.exe\",\r\n\t\t\"children\": [\r\n\t\t\t{\r\n\t\t\t\t\"name\": \"FixtureLib.dll\",\r\n");
+	CHECK_CONTAINS(text, L"\"name\": \"FixtureDelay.dll\",\r\n\t\t\t\t\"delayLoad\": true\r\n");
+	CHECK_CONTAINS(text, L"\"name\": \"FixtureGone.dll\",\r\n\t\t\t\t\t\t\"missing\": \"notFound\",\r\n\t\t\t\t\t\t\"forwarded\": true\r\n");
+	CHECK_CONTAINS(text, L"\"name\": \"kernel32.dll\",\r\n\t\t\t\t\"repeated\": true");
+	// the modules
+	CHECK_CONTAINS(text, L"\t\t\t\"name\": \"FixtureLib.dll\",\r\n\t\t\t\"path\": " + JsonWriter::Quote(Fixture(L"FixtureLib.dll")) + L",\r\n");
+	CHECK_CONTAINS(text, L"\t\t\t\"signature\": \"notSigned\",\r\n");
+	CHECK_CONTAINS(text, L"\t\t\t\"name\": \"FixtureGone.dll\",\r\n\t\t\t\"missing\": \"notFound\"\r\n");
+}
+
+TEST(Report_JsonClean) {
+	TempDir dir;
+	auto output = dir.File(L"report.json");
+	CHECK(RunReport(output, Fixture(L"FixtureClean.exe")) == 0);
+	auto text = ReadUtf8(output);
+	CHECK(IsBalancedJson(text));
+	CHECK_CONTAINS(text, L"\t\"summary\": {\r\n\t\t\"modules\": 2,\r\n\t\t\"apiSets\": 0,\r\n\t\t\"missingModules\": 0,\r\n\t\t\"unresolvedFunctions\": 0\r\n\t},\r\n");
+	CHECK_CONTAINS(text, L"\t\"problems\": [],\r\n");
+	CHECK_CONTAINS(text, L"\t\"tree\": {\r\n\t\t\"name\": \"FixtureClean.exe\",\r\n\t\t\"children\": [\r\n\t\t\t{\r\n\t\t\t\t\"name\": \"FixtureLib.dll\"\r\n\t\t\t}\r\n\t\t]\r\n\t},\r\n");
+	CHECK(text.find(L"\"log\"") == std::wstring::npos);	// no profiling
+}
+
+// ---- JSON ----------------------------------------------------------------------------------
+
+TEST(Json_Quote) {
+	CHECK_STR(JsonWriter::Quote(L"plain"), L"\"plain\"");
+	CHECK(JsonWriter::Quote(L"a\"b\\c\r\n\t\x01") == L"\"a\\\"b\\\\c\\r\\n\\t\\u0001\"");
+	CHECK(JsonWriter::Quote(L"C:\\Windows\\\x00e9t\x00e9") == L"\"C:\\\\Windows\\\\\x00e9t\x00e9\"");	// not ASCII: as is (the file is UTF-8)
+}
+
+TEST(Json_Nesting) {
+	JsonWriter json;
+	json.BeginObject().Number(L"a", -1).BeginArray(L"b").Bool({}, true).Null({}).String({}, L"x").EndArray()
+		.BeginObject(L"c").EndObject().BeginArray(L"d").EndArray().EndObject();
+	CHECK(json.Text() == L"{\r\n\t\"a\": -1,\r\n\t\"b\": [\r\n\t\ttrue,\r\n\t\tnull,\r\n\t\t\"x\"\r\n\t],\r\n\t\"c\": {},\r\n\t\"d\": []\r\n}\r\n");
+	CHECK(IsBalancedJson(json.Text()));
+}
+
+// ---- Undecorated names -----------------------------------------------------------------------
+
+TEST(Undecorate) {
+	CHECK_STR(UndecorateName("?Decorated@@YAHH@Z"), L"int __cdecl Decorated(int)");
+	CHECK_STR(UndecorateName("?NoSuchCpp@@YAHXZ"), L"int __cdecl NoSuchCpp(void)");
+	CHECK(UndecorateName("CreateFileW").empty());	// a C name: nothing to undecorate
+	CHECK(UndecorateName("").empty());
+}
+
+// ---- Profiler ---------------------------------------------------------------------------------
+
+TEST(ProfileEvent_Text) {
+	ProfileEvent gpa{ .Type = ProfileEvent::Kind::GetProcAddress, .Path = L"C:\\x\\FixtureLib.dll", .Caller = L"C:\\x\\App.exe",
+		.CallerText = L"App.exe!wmain+0x4F", .Function = "?Decorated@@YAHH@Z" };
+	CHECK_STR(gpa.Name(), L"GetProcAddress");
+	CHECK_STR(gpa.Details(), L"FixtureLib.dll!?Decorated@@YAHH@Z (int __cdecl Decorated(int)), by App.exe!wmain+0x4F");
+	gpa.Function.clear();
+	gpa.Ordinal = 3;
+	gpa.Text = L"not exported: the call fails";
+	CHECK_STR(gpa.Details(), L"FixtureLib.dll!#3, by App.exe!wmain+0x4F (not exported: the call fails)");
+	gpa.Path.clear();
+	gpa.Address = 0x1234;
+	gpa.CallerText.clear();
+	CHECK_STR(gpa.Details(), L"0x1234!#3, by App.exe (not exported: the call fails)");
+
+	ProfileEvent unload{ .Type = ProfileEvent::Kind::ModuleUnloaded, .Path = L"C:\\x\\FixtureLib.dll", .CallerText = L"App.exe!wmain+0x60", .Address = 0x10000 };
+	CHECK_STR(unload.Details(), L"C:\\x\\FixtureLib.dll at 0x10000, by App.exe!wmain+0x60");
+	ProfileEvent child{ .Type = ProfileEvent::Kind::ProcessStarted, .Child = true };
+	CHECK_STR(child.Name(), L"Child process started");
+	child.Type = ProfileEvent::Kind::ProcessExited;
+	CHECK_STR(child.Name(), L"Child process exited");
+}
+
+TEST(Profiler_Run) {
+	ProfileOptions options;
+	auto events = Profile(Fixture(L"FixtureRun.exe"), options);
+	auto root = std::ranges::find_if(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ProcessStarted && !e.Child; });
+	CHECK(root != events.end());
+	if (root == events.end())
+		return;
+	auto pid = root->ProcessId;
+	CHECK(EndsWith(root->Path, L"\\FixtureRun.exe"));
+	auto ofRoot = [&](auto& e) { return e.ProcessId == pid && !e.Child; };
+	CHECK(std::ranges::any_of(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::StaticImportsLoaded; }));
+
+	// loaded by wmain, named from FixtureRun.pdb
+	auto load = std::ranges::find_if(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::ModuleLoaded && EndsWith(e.Path, L"\\FixtureLib.dll"); });
+	CHECK(load != events.end());
+	if (load != events.end()) {
+		CHECK(EndsWith(load->Caller, L"\\FixtureRun.exe"));
+		CHECK(load->CallerText.starts_with(L"FixtureRun.exe!wmain+0x"));
+		CHECK_STR(load->Name(), L"Module loaded at run time");
+	}
+
+	// GetProcAddress, for FixtureLib's functions: by name, by ordinal, a C++ one and one it doesn't have
+	std::vector<ProfileEvent const*> calls;
+	for (auto& e : events)
+		if (ofRoot(e) && e.Type == ProfileEvent::Kind::GetProcAddress && EndsWith(e.Path, L"\\FixtureLib.dll"))
+			calls.push_back(&e);
+	CHECK(calls.size() == 4);
+	if (calls.size() == 4) {
+		CHECK(calls[0]->Function == "Add");
+		CHECK(calls[1]->Function.empty() && calls[1]->Ordinal == 3);
+		CHECK(calls[2]->Function == "?Decorated@@YAHH@Z");
+		CHECK_CONTAINS(calls[2]->Details(), L"FixtureLib.dll!?Decorated@@YAHH@Z (int __cdecl Decorated(int)), by FixtureRun.exe!wmain+0x");
+		CHECK(calls[3]->Function == "NoSuchExport");
+		for (auto call : calls) {
+			CHECK(EndsWith(call->Caller, L"\\FixtureRun.exe"));
+			CHECK(call->CallerText.starts_with(L"FixtureRun.exe!wmain+0x"));
+			CHECK(load == events.end() || call->Address == load->Address);	// the module's handle is its base
+		}
+	}
+
+	// freed by wmain
+	auto unload = std::ranges::find_if(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::ModuleUnloaded && EndsWith(e.Path, L"\\FixtureLib.dll"); });
+	CHECK(unload != events.end());
+	if (unload != events.end())
+		CHECK(unload->CallerText.starts_with(L"FixtureRun.exe!wmain+0x"));
+
+	CHECK(std::ranges::any_of(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::DebugOutput && e.Text == L"FixtureRun done"; }));
+	auto exit = std::ranges::find_if(events, [&](auto& e) { return ofRoot(e) && e.Type == ProfileEvent::Kind::ProcessExited; });
+	CHECK(exit != events.end() && exit->Code == 0);	// FixtureRun checks what GetProcAddress returned, and its child
+
+	// the child: FixtureRun run again, which loads FixtureDelay.dll
+	if (!Profiler::CanFollowChildProcesses()) {
+		wprintf(L"        (child processes skipped: the 32-bit build on a 64-bit Windows)\n");
+		CHECK(std::ranges::none_of(events, [](auto& e) { return e.Child; }));
+		return;
+	}
+	auto child = std::ranges::find_if(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ProcessStarted && e.Child; });
+	CHECK(child != events.end());
+	if (child == events.end())
+		return;
+	CHECK(child->ProcessId != pid);
+	CHECK(EndsWith(child->Path, L"\\FixtureRun.exe"));
+	CHECK_STR(child->Name(), L"Child process started");
+	auto ofChild = [&](auto& e) { return e.ProcessId == child->ProcessId && e.Child; };
+	auto delay = std::ranges::find_if(events, [&](auto& e) { return ofChild(e) && e.Type == ProfileEvent::Kind::ModuleLoaded && EndsWith(e.Path, L"\\FixtureDelay.dll"); });
+	CHECK(delay != events.end() && delay->CallerText.starts_with(L"FixtureRun.exe!wmain+0x"));
+	CHECK(std::ranges::any_of(events, [&](auto& e) { return ofChild(e) && e.Type == ProfileEvent::Kind::DebugOutput && e.Text == L"FixtureRun child"; }));
+	auto childExit = std::ranges::find_if(events, [&](auto& e) { return ofChild(e) && e.Type == ProfileEvent::Kind::ProcessExited; });
+	CHECK(childExit != events.end() && childExit->Code == 0);
+	CHECK(childExit < exit);	// the program waits for it
+	// the program's own modules aren't the child's
+	CHECK(std::ranges::none_of(events, [&](auto& e) { return ofRoot(e) && EndsWith(e.Path, L"\\FixtureDelay.dll"); }));
+}
+
+TEST(Profiler_Options) {
+	// neither GetProcAddress nor the child: the program runs as before, and its child undebugged
+	ProfileOptions options{ .ChildProcesses = false, .GetProcAddress = false };
+	auto events = Profile(Fixture(L"FixtureRun.exe"), options);
+	CHECK(std::ranges::none_of(events, [](auto& e) { return e.Type == ProfileEvent::Kind::GetProcAddress; }));
+	CHECK(std::ranges::none_of(events, [](auto& e) { return e.Child; }));
+	CHECK(std::ranges::any_of(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ModuleUnloaded && EndsWith(e.Path, L"\\FixtureLib.dll"); }));
+	auto exit = std::ranges::find_if(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ProcessExited; });
+	CHECK(exit != events.end() && exit->Code == 0);
+}
+
+TEST(Profiler_Stop) {
+	// a program that would wait for a minute: Stop ends it, and the thread
+	Profiler profiler;
+	std::wstring error;
+	auto cmd = SystemFile(L"cmd.exe");
+	CHECK(profiler.Start(cmd, L"/c ping -n 60 127.0.0.1 >nul", L"", Machine, {}, nullptr, 0, error));
+	::Sleep(2000);
+	profiler.Stop();
+	auto start = ::GetTickCount64();
+	while (profiler.IsRunning() && ::GetTickCount64() - start < 10000)
+		::Sleep(50);
+	CHECK(!profiler.IsRunning());
+	auto events = profiler.TakeEvents();
+	// ping is cmd's child: every process that started ends
+	auto starts = std::ranges::count_if(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ProcessStarted; });
+	auto exits = std::ranges::count_if(events, [](auto& e) { return e.Type == ProfileEvent::Kind::ProcessExited; });
+	CHECK(starts == (Profiler::CanFollowChildProcesses() ? 2 : 1));
+	CHECK(exits == starts);
 }
 
 // ---- Main -------------------------------------------------------------------------------

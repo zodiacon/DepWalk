@@ -501,7 +501,7 @@ LRESULT CMainFrame::OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 	::StringCchCopy(folder, _countof(folder), path.c_str());
 	::PathRemoveFileSpec(folder);
 	CSimpleFileDialog dlg(FALSE, L"txt", name, OFN_EXPLORER | OFN_ENABLESIZING | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-		L"Text Report (*.txt)\0*.txt\0Module List as CSV (*.csv)\0*.csv\0", m_hWnd);
+		L"Text Report (*.txt)\0*.txt\0Module List as CSV (*.csv)\0*.csv\0JSON Report (*.json)\0*.json\0", m_hWnd);
 	dlg.m_ofn.lpstrInitialDir = folder;
 	WTLHelper::SuspendHook();
 	auto ok = dlg.DoModal() == IDOK;
@@ -511,8 +511,14 @@ LRESULT CMainFrame::OnFileSave(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*hWndCt
 
 	// the extension decides, else the type chosen
 	auto ext = ::PathFindExtension(dlg.m_szFileName);
-	bool csv = _wcsicmp(ext, L".csv") == 0 || (_wcsicmp(ext, L".txt") != 0 && dlg.m_ofn.nFilterIndex == 2);
-	if (!view->SaveReport(dlg.m_szFileName, csv)) {
+	auto format = CView::ReportFormatOf(dlg.m_szFileName);
+	if (format == CView::ReportFormat::Text && _wcsicmp(ext, L".txt") != 0) {
+		if (dlg.m_ofn.nFilterIndex == 2)
+			format = CView::ReportFormat::Csv;
+		else if (dlg.m_ofn.nFilterIndex == 3)
+			format = CView::ReportFormat::Json;
+	}
+	if (!view->SaveReport(dlg.m_szFileName, format)) {
 		auto error = ::GetLastError();
 		CString text;
 		PWSTR message = nullptr;
@@ -608,11 +614,12 @@ LRESULT CMainFrame::OnStartProfiling(WORD /*wNotifyCode*/, WORD /*wID*/, HWND /*
 	dlg.Program = view->GetSummary().Path;
 	dlg.Arguments = view->ProfileArguments();
 	dlg.Folder = view->ProfileFolder();
+	dlg.Options = view->GetProfileOptions();
 	dlg.ClearLog = true;
 	if (dlg.DoModal() != IDOK)
 		return 0;
 	std::wstring error;
-	if (!view->StartProfiling(dlg.Arguments, dlg.Folder, dlg.ClearLog, error) && !error.empty())
+	if (!view->StartProfiling(dlg.Arguments, dlg.Folder, dlg.Options, dlg.ClearLog, error) && !error.empty())
 		AtlMessageBox(m_hWnd, error.c_str(), IDR_MAINFRAME, MB_ICONERROR);
 	return 0;
 }
@@ -704,8 +711,7 @@ int CMainFrame::WriteReport(PCWSTR file, PCWSTR output, std::wstring& message) {
 		return 2;
 	}
 	auto view = ActiveView();
-	CString ext(::PathFindExtension(output));
-	if (!view->SaveReport(output, ext.CompareNoCase(L".csv") == 0)) {
+	if (!view->SaveReport(output, CView::ReportFormatOf(output))) {
 		message = std::format(L"Failed to write {}", output);
 		return 2;
 	}

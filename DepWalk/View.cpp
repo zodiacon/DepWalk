@@ -7,6 +7,7 @@
 #include "View.h"
 #include "ApiSets.h"
 #include "AppSettings.h"
+#include "Json.h"
 #include <SortHelper.h>
 #include <ListViewhelper.h>
 #include <ClipboardHelper.h>
@@ -402,9 +403,10 @@ CString CView::GetColumnText(HWND h, int row, int col) const {
 		auto& ev = m_Log[row];
 		switch (tag) {
 			case ColumnType::LogTime: return LogTime(ev.Time).c_str();
-			case ColumnType::LogEvent: return LogEventName(ev);
+			case ColumnType::LogEvent: return ev.Name();
 			case ColumnType::LogThread: return ev.ThreadId ? std::to_wstring(ev.ThreadId).c_str() : L"";
-			case ColumnType::LogDetails: return LogDetails(ev).c_str();
+			case ColumnType::LogDetails: return ev.Details().c_str();
+			case ColumnType::LogProcess: return ev.ProcessId ? std::to_wstring(ev.ProcessId).c_str() : L"";
 		}
 		return CString();
 	}
@@ -1259,6 +1261,7 @@ LRESULT CView::OnCreate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOO
 	cm->AddColumn(L"Event", LVCFMT_LEFT, 160, ColumnType::LogEvent);
 	cm->AddColumn(L"Thread", LVCFMT_RIGHT, 70, ColumnType::LogThread);
 	cm->AddColumn(L"Details", LVCFMT_LEFT, 800, ColumnType::LogDetails);
+	cm->AddColumn(L"Process", LVCFMT_RIGHT, 70, ColumnType::LogProcess);	// last, as saved layouts keep their columns' places
 
 	ApplyLayout();
 	ApplyFont();
@@ -1392,10 +1395,10 @@ namespace {
 		return field + L"\"";
 	}
 
-	bool WriteUtf8File(PCWSTR path, std::wstring const& text) {
+	bool WriteUtf8File(PCWSTR path, std::wstring const& text, bool bom) {
 		int size = ::WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), nullptr, 0, nullptr, nullptr);
-		// with a BOM, so Excel and Notepad take it as UTF-8
-		std::string bytes = "\xEF\xBB\xBF";
+		// a BOM, so Excel and Notepad take it as UTF-8 (JSON mustn't have one)
+		std::string bytes = bom ? "\xEF\xBB\xBF" : "";
 		auto offset = bytes.size();
 		bytes.resize(offset + size);
 		::WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), bytes.data() + offset, size, nullptr, nullptr);
@@ -1411,9 +1414,31 @@ namespace {
 	}
 }
 
-bool CView::SaveReport(PCWSTR path, bool csv) const {
+CView::ReportFormat CView::ReportFormatOf(PCWSTR path) {
+	auto ext = ::PathFindExtension(path);
+	if (_wcsicmp(ext, L".csv") == 0)
+		return ReportFormat::Csv;
+	if (_wcsicmp(ext, L".json") == 0)
+		return ReportFormat::Json;
+	return ReportFormat::Text;
+}
+
+bool CView::SaveReport(PCWSTR path, ReportFormat format) const {
 	CWaitCursor wait;
-	return WriteUtf8File(path, csv ? CsvReport() : TextReport());
+	switch (format) {
+		case ReportFormat::Csv: return WriteUtf8File(path, CsvReport(), true);
+		case ReportFormat::Json: return WriteUtf8File(path, JsonReport(), false);
+	}
+	return WriteUtf8File(path, TextReport(), true);
+}
+
+std::wstring CView::FunctionReportText(PEImportFunction const& func) {
+	if (func.FuncName.empty())
+		return func.Ordinal ? std::format(L"#{}", *func.Ordinal) : L"";
+	auto text = Widen(func.FuncName);
+	if (auto undecorated = ::UndecorateName(func.FuncName); !undecorated.empty())
+		text += L"  (" + undecorated + L")";
+	return text;
 }
 
 std::wstring CView::CsvReport() const {
@@ -1521,10 +1546,8 @@ std::wstring CView::TextReport() const {
 			for (auto& func : node.Imports) {
 				if (IsImportResolved(node, func).value_or(true))
 					continue;
-				if (!func.FuncName.empty())
-					out += L"        " + Widen(func.FuncName) + L"\r\n";
-				else if (auto ordinal = func.Ordinal)
-					out += std::format(L"        #{}\r\n", *ordinal);
+				if (auto text = FunctionReportText(func); !text.empty())
+					out += L"        " + text + L"\r\n";
 			}
 			problems = true;
 		}
@@ -1575,11 +1598,231 @@ std::wstring CView::TextReport() const {
 
 	if (!m_Log.empty()) {
 		out += L"\r\nProfile log\r\n-----------\r\n";
+		out += std::format(L"{:>9}  {:<25} {:>7} {:>7}  {}\r\n", L"Time", L"Event", L"Process", L"Thread", L"Details");
 		for (auto& ev : m_Log)
-			out += std::format(L"{:>9}  {:<24} {:>6}  {}\r\n", LogTime(ev.Time), LogEventName(ev),
-				ev.ThreadId ? std::to_wstring(ev.ThreadId) : L"", LogDetails(ev));
+			out += std::format(L"{:>9}  {:<25} {:>7} {:>7}  {}\r\n", LogTime(ev.Time), ev.Name(),
+				ev.ProcessId ? std::to_wstring(ev.ProcessId) : L"", ev.ThreadId ? std::to_wstring(ev.ThreadId) : L"", ev.Details());
 	}
 	return out;
+}
+
+namespace {
+	// "2026-12-09T18:31:02Z" (UTC) from a FILETIME's value
+	std::wstring IsoTime(ULONG64 filetime) {
+		FILETIME ft{ (DWORD)filetime, DWORD(filetime >> 32) };
+		SYSTEMTIME st;
+		if (filetime == 0 || !::FileTimeToSystemTime(&ft, &st))
+			return {};
+		return std::format(L"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	}
+
+	// "No ASLR, Unsigned" -> its parts
+	std::vector<std::wstring> SplitList(std::wstring const& text) {
+		std::vector<std::wstring> parts;
+		for (size_t start = 0; start < text.size(); ) {
+			auto end = text.find(L", ", start);
+			parts.push_back(text.substr(start, end - start));
+			if (end == std::wstring::npos)
+				break;
+			start = end + 2;
+		}
+		return parts;
+	}
+
+	PCWSTR MissingReason(ModuleInfo const& mi) {
+		return mi.MachineMismatch ? L"otherArchitecture" : mi.IsApiSet ? L"notInApiSetSchema" : L"notFound";
+	}
+
+	void WriteFunction(JsonWriter& json, PEImportFunction const& func) {
+		json.BeginObject();
+		if (func.FuncName.empty()) {
+			if (func.Ordinal)
+				json.Number(L"ordinal", *func.Ordinal);
+		}
+		else {
+			json.String(L"name", std::wstring(func.FuncName.begin(), func.FuncName.end()));
+			if (auto undecorated = UndecorateName(func.FuncName); !undecorated.empty())
+				json.String(L"undecorated", undecorated);
+		}
+		json.EndObject();
+	}
+}
+
+//
+// the JSON report has what the text report has, as data: see CLAUDE.md for its members
+//
+std::wstring CView::JsonReport() const {
+	JsonWriter json;
+	FILETIME now;
+	::GetSystemTimeAsFileTime(&now);
+	auto& summary = m_Summary;
+	json.BeginObject()
+		.String(L"file", summary.Path)
+		.String(L"architecture", MachineTypeToString(summary.Machine))
+		.String(L"created", IsoTime(((ULONG64)now.dwHighDateTime << 32) | now.dwLowDateTime))
+		.BeginObject(L"summary")
+			.Number(L"modules", summary.Modules)
+			.Number(L"apiSets", summary.ApiSets)
+			.Number(L"missingModules", summary.Missing)
+			.Number(L"unresolvedFunctions", summary.UnresolvedFunctions)
+		.EndObject();
+
+	auto pathOf = [&](HTREEITEM hItem) {
+		std::vector<std::wstring> names;
+		for (; hItem; hItem = m_Tree.GetParentItem(hItem)) {
+			CString text;
+			m_Tree.GetItemText(hItem, text);
+			names.insert(names.begin(), (PCWSTR)text);
+		}
+		json.BeginArray(L"path");
+		for (auto& name : names)
+			json.String({}, name);
+		json.EndArray();
+	};
+
+	// as the text report's: each missing module once, each node with missing functions, in the tree's order
+	json.BeginArray(L"problems");
+	std::unordered_set<ModuleInfo const*> missing;
+	for (auto hItem = m_Tree.GetRootItem(); hItem; hItem = NextItem(hItem)) {
+		auto it = m_TreeItems.find(hItem);
+		if (it == m_TreeItems.end())
+			continue;
+		auto& node = *it->second;
+		if (node.Module && node.Module->Icon == IconMissing && missing.insert(node.Module).second) {
+			json.BeginObject().String(L"kind", L"missingModule").String(L"module", node.Module->Name)
+				.String(L"reason", MissingReason(*node.Module));
+			pathOf(hItem);
+			json.EndObject();
+		}
+		if (node.MissingImports > 0) {
+			auto target = node.Target ? node.Target : node.Module;
+			json.BeginObject().String(L"kind", L"missingFunctions").String(L"module", target ? target->Name : L"");
+			pathOf(hItem);
+			json.BeginArray(L"functions");
+			for (auto& func : node.Imports)
+				if (!IsImportResolved(node, func).value_or(true))
+					WriteFunction(json, func);
+			json.EndArray().EndObject();
+		}
+	}
+	json.EndArray();
+
+	// the tree: a node's flags are there only when they're set (key: the root's member name; empty for the children)
+	std::function<void(HTREEITEM, std::wstring_view)> writeNode = [&](HTREEITEM hItem, std::wstring_view key) {
+		CString name;
+		m_Tree.GetItemText(hItem, name);
+		json.BeginObject(key).String(L"name", (PCWSTR)name);
+		if (auto it = m_TreeItems.find(hItem); it != m_TreeItems.end()) {
+			auto& node = *it->second;
+			if (auto mi = node.Module) {
+				if (mi->IsApiSet)
+					json.String(L"apiSetHost", node.ApiSetHost.empty() ? mi->ApiSetHost : node.ApiSetHost);
+				if (mi->Icon == IconMissing)
+					json.String(L"missing", MissingReason(*mi));
+			}
+			if (node.DelayLoad)
+				json.Bool(L"delayLoad", true);
+			if (node.Forwarded)
+				json.Bool(L"forwarded", true);
+			if (node.Dynamic)
+				json.Bool(L"dynamic", true);
+			if (OriginalNode(hItem))
+				json.Bool(L"repeated", true);
+			if (node.MissingImports > 0) {
+				json.BeginArray(L"missingFunctions");
+				for (auto& func : node.Imports)
+					if (!IsImportResolved(node, func).value_or(true))
+						WriteFunction(json, func);
+				json.EndArray();
+			}
+		}
+		if (auto hChild = m_Tree.GetChildItem(hItem)) {
+			json.BeginArray(L"children");
+			for (; hChild; hChild = m_Tree.GetNextSiblingItem(hChild))
+				writeNode(hChild, {});
+			json.EndArray();
+		}
+		json.EndObject();
+	};
+	if (auto hRoot = m_Tree.GetRootItem())
+		writeNode(hRoot, L"tree");
+
+	json.BeginArray(L"modules");
+	for (auto& mi : m_Modules) {
+		json.BeginObject().String(L"name", mi->Name);
+		if (mi->IsApiSet) {
+			json.Bool(L"apiSet", true).String(L"apiSetHost", mi->ApiSetHost);
+			if (mi->Icon == IconMissing)
+				json.String(L"missing", MissingReason(*mi));
+			json.EndObject();
+			continue;
+		}
+		if (mi->Icon == IconMissing)
+			json.String(L"missing", MissingReason(*mi));
+		if (!mi->FullPath.empty())
+			json.String(L"path", mi->FullPath);
+		if (mi->PE.IsLoaded()) {
+			auto& version = mi->GetVersion();
+			json.String(L"architecture", MachineTypeToString(mi->GetArch()))
+				.String(L"subsystem", (PCWSTR)SubsystemToString(mi->GetSubsystem()))
+				.Number(L"fileSize", (long long)mi->PE.GetFileSize())
+				.String(L"fileTime", IsoTime(mi->GetFileTimeValue()))
+				.String(L"linkTime", mi->GetLinkTime() ? IsoTime(mi->GetLinkTime() * 10000000ULL + 116444736000000000ULL) : L"")
+				.String(L"imageBase", std::format(L"0x{:X}", mi->GetImageBase()))
+				.String(L"fileVersion", VersionDetails::VersionText(version.FileVersion))
+				.String(L"productVersion", VersionDetails::VersionText(version.ProductVersion))
+				.String(L"company", version.Company)
+				.String(L"description", version.Description);
+			auto& signature = mi->GetSignature();
+			json.String(L"signature", signature.Status == SignatureDetails::State::Signed ? L"signed" :
+				signature.Status == SignatureDetails::State::NotTrusted ? L"notTrusted" : L"notSigned");
+			if (!signature.Signer.empty())
+				json.String(L"signer", signature.Signer);
+			json.BeginArray(L"securityWarnings");
+			for (auto& warning : SplitList(mi->GetSecurityWarnings()))
+				json.String({}, warning);
+			json.EndArray();
+		}
+		if (mi->LoadAddress)
+			json.String(L"loadAddress", std::format(L"0x{:X}", mi->LoadAddress));
+		json.EndObject();
+	}
+	json.EndArray();
+
+	if (!m_Log.empty()) {
+		json.BeginArray(L"log");
+		for (auto& ev : m_Log) {
+			json.BeginObject().Number(L"time", ev.Time).String(L"event", ev.Name());
+			if (ev.ProcessId)
+				json.Number(L"process", ev.ProcessId);
+			if (ev.Child)
+				json.Bool(L"child", true);
+			if (ev.ThreadId)
+				json.Number(L"thread", ev.ThreadId);
+			json.String(L"details", ev.Details());
+			if (!ev.Path.empty())
+				json.String(L"path", ev.Path);
+			if (!ev.Caller.empty())
+				json.String(L"caller", ev.Caller);
+			if (!ev.CallerText.empty())
+				json.String(L"callerLocation", ev.CallerText);
+			if (ev.Type == ProfileEvent::Kind::GetProcAddress) {
+				if (ev.Function.empty())
+					json.Number(L"ordinal", ev.Ordinal);
+				else {
+					json.String(L"function", std::wstring(ev.Function.begin(), ev.Function.end()));
+					if (auto undecorated = ::UndecorateName(ev.Function); !undecorated.empty())
+						json.String(L"undecorated", undecorated);
+				}
+				if (!ev.Text.empty())
+					json.Bool(L"fails", true);
+			}
+			json.EndObject();
+		}
+		json.EndArray();
+	}
+	json.EndObject();
+	return json.Text();
 }
 
 //
@@ -1802,17 +2045,23 @@ std::wstring CView::ProfileFolder() const {
 	return m_ProfileFolder.empty() ? m_Summary.Path.substr(0, m_Summary.Path.rfind(L'\\')) : m_ProfileFolder;
 }
 
-bool CView::StartProfiling(std::wstring const& args, std::wstring const& folder, bool clearLog, std::wstring& error) {
+ProfileOptions const& CView::GetProfileOptions() const {
+	return m_ProfileOptions;
+}
+
+bool CView::StartProfiling(std::wstring const& args, std::wstring const& folder, ProfileOptions const& options, bool clearLog,
+	std::wstring& error) {
 	if (!CanProfile())
 		return false;
 	m_ProfileArgs = args;
 	m_ProfileFolder = folder;
+	m_ProfileOptions = options;
 	if (clearLog) {
 		m_Log.clear();
 		m_LogList.SetItemCount(0);
 	}
 	auto profiler = std::make_unique<Profiler>();
-	if (!profiler->Start(m_Summary.Path, args, folder, m_Summary.Machine, m_hWnd, WM_PROFILE_EVENTS, error))
+	if (!profiler->Start(m_Summary.Path, args, folder, m_Summary.Machine, options, m_hWnd, WM_PROFILE_EVENTS, error))
 		return false;
 	m_Profiler = std::move(profiler);
 	// the last run's addresses are gone with it
@@ -1909,18 +2158,42 @@ LRESULT CView::OnProfileEvents(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 
 	bool added = false;
 	for (auto& ev : events) {
-		if (ev.Type == ProfileEvent::Kind::ProcessStarted || ev.Type == ProfileEvent::Kind::ModuleLoaded) {
-			if (auto mi = FindModule(ev.Path))
-				mi->LoadAddress = ev.Address;
-			else if (IsApiSetHost(ev.Path))
-				ev.Text = L"the host of API sets in the tree";
-			else if (ev.Type == ProfileEvent::Kind::ModuleLoaded && !ev.Path.empty()) {
-				if (!added)
-					m_Tree.SetRedraw(FALSE);
-				AddDynamicModule(ev.Path, ev.Caller)->LoadAddress = ev.Address;
-				ev.Text = L"not in the tree: added";
-				added = true;
-			}
+		// the processes the program starts are only logged: the tree is the program's
+		if (ev.Child) {
+			m_Log.push_back(std::move(ev));
+			continue;
+		}
+		switch (ev.Type) {
+			case ProfileEvent::Kind::ProcessStarted:
+			case ProfileEvent::Kind::ModuleLoaded:
+				if (auto mi = FindModule(ev.Path))
+					mi->LoadAddress = ev.Address;
+				else if (IsApiSetHost(ev.Path))
+					ev.Text = L"the host of API sets in the tree";
+				else if (ev.Type == ProfileEvent::Kind::ModuleLoaded && !ev.Path.empty()) {
+					if (!added)
+						m_Tree.SetRedraw(FALSE);
+					AddDynamicModule(ev.Path, ev.Caller)->LoadAddress = ev.Address;
+					ev.Text = L"not in the tree: added";
+					added = true;
+				}
+				break;
+
+			case ProfileEvent::Kind::ModuleUnloaded:
+				if (auto mi = FindModule(ev.Path); mi && mi->LoadAddress == ev.Address)
+					mi->LoadAddress = 0;
+				break;
+
+			case ProfileEvent::Kind::GetProcAddress:
+				// whether the call finds the function (forwarders aren't followed)
+				if (ev.Path.empty())
+					ev.Text = L"not a loaded module's handle: the call fails";
+				else if (auto mi = FindExporter(ev.Path); mi && mi->PE.IsLoaded()) {
+					bool found = ev.Function.empty() ? mi->ExportOrdinals.contains(ev.Ordinal) : mi->ExportNames.contains(ev.Function);
+					if (!found)
+						ev.Text = L"not exported: the call fails";
+				}
+				break;
 		}
 		m_Log.push_back(std::move(ev));
 	}
@@ -1952,54 +2225,18 @@ std::wstring CView::LogTime(DWORD ms) {
 	return std::format(L"{}.{:03}", ms / 1000, ms % 1000);
 }
 
-PCWSTR CView::LogEventName(ProfileEvent const& ev) {
-	switch (ev.Type) {
-		case ProfileEvent::Kind::ProcessStarted: return L"Process started";
-		case ProfileEvent::Kind::StaticImportsLoaded: return L"Static imports loaded";
-		case ProfileEvent::Kind::ModuleLoaded: return ev.Caller.empty() ? L"Module loaded" : L"Module loaded at run time";
-		case ProfileEvent::Kind::ModuleUnloaded: return L"Module unloaded";
-		case ProfileEvent::Kind::ThreadStarted: return L"Thread started";
-		case ProfileEvent::Kind::ThreadExited: return L"Thread exited";
-		case ProfileEvent::Kind::DebugOutput: return L"Debug output";
-		case ProfileEvent::Kind::Exception:
-			if (ev.Code == EXCEPTION_BREAKPOINT || ev.Code == 0x4000001F)
-				return L"Breakpoint";
-			return ev.FirstChance ? L"First-chance exception" : L"Second-chance exception";
-		case ProfileEvent::Kind::ProcessExited: return L"Process exited";
-		case ProfileEvent::Kind::Error: return L"Error";
-	}
-	return L"";
-}
-
-std::wstring CView::LogDetails(ProfileEvent const& ev) const {
-	auto name = [](std::wstring const& path) { return path.substr(path.rfind(L'\\') + 1); };
-	switch (ev.Type) {
-		case ProfileEvent::Kind::ProcessStarted:
-			return std::format(L"{} at 0x{:X}", ev.Path, ev.Address);
-		case ProfileEvent::Kind::StaticImportsLoaded:
-			return L"The loader has mapped the program's static imports, and is about to initialize them";
-		case ProfileEvent::Kind::ModuleLoaded: {
-			auto text = std::format(L"{} at 0x{:X}", ev.Path.empty() ? L"(no name)" : ev.Path, ev.Address);
-			if (!ev.Caller.empty())
-				text += L", by " + name(ev.Caller);
-			if (!ev.Text.empty())
-				text += L" (" + ev.Text + L")";
-			return text;
-		}
-		case ProfileEvent::Kind::ModuleUnloaded:
-			return std::format(L"{} at 0x{:X}", ev.Path, ev.Address);
-		case ProfileEvent::Kind::ThreadStarted:
-			return L"at " + ev.Text;
-		case ProfileEvent::Kind::ThreadExited:
-		case ProfileEvent::Kind::ProcessExited:
-			return std::format(L"exit code {} (0x{:X})", (int)ev.Code, ev.Code);
-		case ProfileEvent::Kind::Exception:
-			return std::format(L"0x{:08X}, {}", ev.Code, ev.Text);
-		case ProfileEvent::Kind::DebugOutput:
-		case ProfileEvent::Kind::Error:
-			return ev.Text;
-	}
-	return {};
+ModuleInfo const* CView::FindExporter(std::wstring const& path) {
+	if (auto mi = FindModule(path))
+		return mi;
+	if (auto it = m_HostModules.find(path); it != m_HostModules.end())
+		return it->second.get();
+	auto id = FileId(path);
+	if (id.empty())
+		return nullptr;
+	for (auto& [hostPath, host] : m_HostModules)
+		if (FileId(hostPath) == id)
+			return host.get();
+	return nullptr;
 }
 
 //
