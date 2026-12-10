@@ -1,0 +1,5 @@
+; For forwarders by ordinal, the linker looks for the forwarder's own name in the target's import library
+LIBRARY FixtureGone
+EXPORTS
+	FwdByOrdinal @1 NONAME
+	FwdNoName @2 NONAME

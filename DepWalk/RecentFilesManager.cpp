@@ -1,17 +1,23 @@
 #include "pch.h"
 #include "RecentFilesManager.h"
 
-void RecentFilesManager::AddFile(std::wstring const& file) {
-	if (auto it = std::find(m_files.begin(), m_files.end(), file); it != m_files.end()) {
-		m_files.erase(it);
+namespace {
+	// paths are compared in any case, as Windows does
+	auto SamePath(std::wstring const& file) {
+		return [&](std::wstring const& other) { return _wcsicmp(other.c_str(), file.c_str()) == 0; };
 	}
-	m_files.insert(m_files.begin(), file);
+}
+
+void RecentFilesManager::AddFile(std::wstring const& path) {
+	auto file = path;	// in case it's one of the list's
+	std::erase_if(m_files, SamePath(file));
+	m_files.insert(m_files.begin(), std::move(file));
 	if (m_files.size() > m_maxFiles)
-		m_files.resize(m_files.size() - 1);
+		m_files.resize(m_maxFiles);
 }
 
 bool RecentFilesManager::RemoveFile(std::wstring const& file) {
-	return std::erase(m_files, file) > 0;
+	return std::erase_if(m_files, SamePath(file)) > 0;
 }
 
 std::vector<std::wstring> const& RecentFilesManager::Files() const {
@@ -24,4 +30,6 @@ bool RecentFilesManager::IsEmpty() const {
 
 void RecentFilesManager::Set(std::vector<std::wstring> files) {
 	m_files = std::move(files);
+	if (m_files.size() > m_maxFiles)
+		m_files.resize(m_maxFiles);
 }

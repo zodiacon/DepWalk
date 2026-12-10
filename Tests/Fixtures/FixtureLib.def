@@ -1,0 +1,9 @@
+LIBRARY FixtureLib
+EXPORTS
+	Add
+	Multiply
+	Hidden @3 NONAME
+	FwdByName=kernel32.GetTickCount
+	FwdByOrdinal=FixtureGone.#1
+	FwdMissing=kernel32.NoSuchFunctionInKernel32
+	FwdNoName=FixtureGone.#1 @7 NONAME

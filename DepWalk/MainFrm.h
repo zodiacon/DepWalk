@@ -23,6 +23,8 @@ public:
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)
 		CHAIN_MSG_MAP(CNativeCustomTabViewImpl<CMainTabView>)
+	ALT_MSG_MAP(1)	// the tab control's messages (the close buttons need them)
+		CHAIN_MSG_MAP_ALT(CNativeCustomTabViewImpl<CMainTabView>, 1)
 	END_MSG_MAP()
 
 private:

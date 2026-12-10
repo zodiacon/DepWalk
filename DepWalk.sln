@@ -9,6 +9,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "PECore", "PECore\PECore.vcx
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "WTLHelper", "wtlhelper\WTLHelper\WTLHelper.vcxproj", "{AE53419F-A769-4548-8E15-E311904DF7DF}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "DepWalkTests", "Tests\DepWalkTests\DepWalkTests.vcxproj", "{7A106D27-A4C2-4527-85FB-E618B2B72D42}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|ARM64 = Debug|ARM64
@@ -76,6 +78,21 @@ Global
 		{AE53419F-A769-4548-8E15-E311904DF7DF}.ReleaseSigned|x64.Build.0 = ReleaseSigned|x64
 		{AE53419F-A769-4548-8E15-E311904DF7DF}.ReleaseSigned|x86.ActiveCfg = ReleaseSigned|Win32
 		{AE53419F-A769-4548-8E15-E311904DF7DF}.ReleaseSigned|x86.Build.0 = ReleaseSigned|Win32
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|ARM64.ActiveCfg = Debug|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|ARM64.Build.0 = Debug|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|x64.ActiveCfg = Debug|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|x64.Build.0 = Debug|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|x86.ActiveCfg = Debug|Win32
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Debug|x86.Build.0 = Debug|Win32
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|ARM64.ActiveCfg = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|ARM64.Build.0 = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|x64.ActiveCfg = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|x64.Build.0 = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|x86.ActiveCfg = Release|Win32
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.Release|x86.Build.0 = Release|Win32
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.ReleaseSigned|ARM64.ActiveCfg = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.ReleaseSigned|x64.ActiveCfg = Release|x64
+		{7A106D27-A4C2-4527-85FB-E618B2B72D42}.ReleaseSigned|x86.ActiveCfg = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -1,0 +1,3 @@
+LIBRARY FixtureDelay
+EXPORTS
+	DelayFunc

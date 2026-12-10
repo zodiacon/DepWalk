@@ -1,0 +1,6 @@
+; The linker accepts a forwarder only if an import library defines its target. FixtureLib links with this stub,
+; as kernel32.lib doesn't have NoSuchFunctionInKernel32
+LIBRARY kernel32
+EXPORTS
+	GetTickCount
+	NoSuchFunctionInKernel32
